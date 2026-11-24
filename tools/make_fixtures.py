@@ -6,12 +6,12 @@ Two uses:
       Writes the two short clips that live in fixtures/ (two-speaker.wav, four-speaker.wav) and their
       truth files (*.truth.json): who spoke, when, and what they said.
 
-  python tools/make_fixtures.py long --speakers 2 --minutes 60 --out D:/bench/interview-60.wav
-  python tools/make_fixtures.py long --speakers 8 --minutes 60 --out D:/bench/focus-60.wav
+  python tools/make_fixtures.py long --speakers 2 --minutes 60 --out bench/interview-60.wav
+  python tools/make_fixtures.py long --speakers 8 --minutes 60 --out bench/focus-60.wav
       Writes a long benchmark file built from a pool of interview or focus-group turns. These are large and
       are never committed.
 
-Needs a Python with kokoro, numpy, scipy and soundfile (for example the venv in "D:/Claude Audio Test").
+Needs a Python with kokoro, numpy, scipy and soundfile.
 Run it with -I so nothing in this folder shadows a library: python -I tools/make_fixtures.py ...
 
 Honest limits: every voice is a computer voice reading a script. Turns are clean, the room is a soft noise

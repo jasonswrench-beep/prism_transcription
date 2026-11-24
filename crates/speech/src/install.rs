@@ -261,12 +261,13 @@ pub fn import_zip(pack: &ModelPack, zip_path: &Path, model_dir: &Path) -> Result
     let staging = model_dir.join("downloads").join("from-zip");
     std::fs::create_dir_all(&staging)?;
     for f in pack.files {
-        let mut e = z.by_name(f.path).map_err(|_| InstallError::ZipMissing(f.path.into()))?;
+        let e = z.by_name(f.path).map_err(|_| InstallError::ZipMissing(f.path.into()))?;
         let out = staging.join(f.path);
         std::fs::create_dir_all(out.parent().unwrap())?;
-        std::io::copy(&mut e, &mut std::fs::File::create(&out)?)?;
+        // One byte more than it should hold is enough to know it is wrong: a zip can unpack to far more than it weighs.
+        let wrote = std::io::copy(&mut e.take(f.bytes + 1), &mut std::fs::File::create(&out)?)?;
         let got = models::sha256_file(&out)?;
-        if got != f.sha256 {
+        if wrote != f.bytes || got != f.sha256 {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(InstallError::Checksum { file: f.path.into(), got });
         }
@@ -379,6 +380,21 @@ mod tests {
         let dst2 = tempfile::tempdir().unwrap();
         assert!(matches!(import_zip(&TEST_PACK, &bad, dst2.path()), Err(InstallError::Checksum { .. })));
         assert!(!dst2.path().join("model.onnx").exists());
+
+        // One that unpacks to far more than it should is stopped at the size it should have.
+        let bomb = src.path().join("bomb.zip");
+        let mut zw = zip::ZipWriter::new(std::fs::File::create(&bomb).unwrap());
+        zw.start_file("model.onnx", zip::write::SimpleFileOptions::default()).unwrap();
+        zw.write_all(&vec![0u8; 20_000_000]).unwrap();
+        zw.finish().unwrap();
+        let dst3 = tempfile::tempdir().unwrap();
+        let cut = src.path().join("cut");
+        std::fs::write(&cut, vec![0u8; TEST_PACK.files[0].bytes as usize + 1]).unwrap();
+        match import_zip(&TEST_PACK, &bomb, dst3.path()) {
+            Err(InstallError::Checksum { got, .. }) => assert_eq!(got, models::sha256_file(&cut).unwrap(), "only one byte too many was written"),
+            r => panic!("{r:?}"),
+        }
+        assert!(!dst3.path().join("model.onnx").exists() && !dst3.path().join("downloads").join("from-zip").exists());
     }
 
     #[test]

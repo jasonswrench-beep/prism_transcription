@@ -234,6 +234,8 @@ mark.unsure { background: var(--mark); color: var(--mark-text); border-radius: 2
 .word-list { border-top: 1px solid var(--line); padding-top: 0.4rem; display: grid; gap: 0.4rem; }
 .word-list h3 { margin: 0.3rem 0 0; font-size: 1rem; }
 .warning { margin: 0; padding: 0.5rem 0.7rem; border: 1px solid var(--danger); border-left-width: 5px; border-radius: 6px; background: var(--surface); }
+.files .warning { margin-bottom: 0.6rem; }
+.files .warning p { margin-top: 0; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .unlock { display: flex; gap: 0.6rem; align-items: end; flex-wrap: wrap; }
 .new-password { display: grid; gap: 0.5rem; max-width: 26rem; }

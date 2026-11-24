@@ -131,8 +131,8 @@ pub async fn install<R: Runtime>(app: &AppHandle<R>, feed: &Feed, offline: bool,
     };
     let handle = app.clone();
     let mut received: u64 = 0;
-    update
-        .download_and_install(
+    let setup = update
+        .download(
             move |chunk, total| {
                 received += chunk as u64;
                 let _ = handle.emit("update-progress", json!({ "received": received, "total": total }));
@@ -141,7 +141,50 @@ pub async fn install<R: Runtime>(app: &AppHandle<R>, feed: &Feed, offline: bool,
         )
         .await
         .map_err(|e| format!("the update was not installed: {e}"))?;
+    // The download has passed its signature, which covers the file name written in it: that must be this version's
+    // setup, so an older signed setup cannot be offered as a newer one.
+    if !signed_for(&update.signature, &update.version) {
+        return Err(format!("the update was not installed: its signature is not for version {}", update.version));
+    }
+    update.install(setup).map_err(|e| format!("the update was not installed: {e}"))?;
     Ok(json!({ "installed": true, "version": update.version }))
+}
+
+/// The setup a version is released as (`app\BUILD-INSTALLER.ps1`).
+fn setup_name(version: &str) -> String {
+    format!("Prism-Transcribe_{version}_x64-setup.exe")
+}
+
+/// Whether a signature's trusted comment names this version's setup. Only meaningful once the signature has been
+/// checked, which is what makes the comment trustworthy.
+fn signed_for(signature: &str, version: &str) -> bool {
+    let text = base64_text(signature).unwrap_or_default();
+    let comment = text.lines().find_map(|l| l.strip_prefix("trusted comment: ")).unwrap_or_default();
+    let mut names = comment.split('\t').filter_map(|f| f.strip_prefix("file:"));
+    names.next() == Some(setup_name(version).as_str()) && names.next().is_none()
+}
+
+fn base64_text(s: &str) -> Option<String> {
+    let mut out = Vec::new();
+    let (mut bits, mut n) = (0u32, 0);
+    for c in s.trim().trim_end_matches('=').bytes().filter(|c| !c.is_ascii_whitespace()) {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | v as u32;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+            bits &= (1 << n) - 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 #[cfg(test)]
@@ -157,7 +200,15 @@ mod tests {
     const SETUP: &[u8] = include_bytes!("../tests/fixtures/update-setup.bin");
 
     fn app() -> tauri::App<MockRuntime> {
+        app_at("")
+    }
+
+    /// The test program, as a given version (empty: its usual one).
+    fn app_at(version: &str) -> tauri::App<MockRuntime> {
         let mut context = mock_context(noop_assets());
+        if !version.is_empty() {
+            context.package_info_mut().version = version.parse().unwrap();
+        }
         context.config_mut().plugins.0.insert("updater".into(), json!({ "pubkey": "", "endpoints": [], "windows": { "installMode": "passive" } }));
         mock_builder().plugin(tauri_plugin_updater::Builder::new().build()).build(context).expect("the mock app builds")
     }
@@ -268,8 +319,20 @@ mod tests {
         assert!(block_on(update.download(|_, _| {}, || {})).is_err(), "another key's signature is refused");
     }
 
+    #[test]
+    fn a_signature_is_for_one_version_only() {
+        // The published 0.1.0-alpha.3 setup's signature.
+        const ALPHA3: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSNVlscHYvTjJ5VGYwckY3QUEyQkc3aEhidk5YbWJZZnVqTVNYUHluZW5lYStzY3lCdFNSTmRrNi9zKzZUYnBzbXhlalF0N0xNcStIaUE4Q0x6bzcvRFJScVdxdDJKVXdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1NTIyOTM0CWZpbGU6UHJpc20tVHJhbnNjcmliZV8wLjEuMC1hbHBoYS4zX3g2NC1zZXR1cC5leGUKUGNQTExyMEJPczJFZ3lCQ3BxUEE2ZlR2VXhtRzdSSTdYSURpZzRQNjBkMy9JRHYzam5BVDBXeUdTTXBOWlFaZW5nNlRYUDFxZEhYay9xUGx6aVprQ0E9PQo=";
+        assert!(signed_for(ALPHA3, "0.1.0-alpha.3"));
+        for other in ["0.1.0-alpha.2", "0.1.0-alpha.4", "0.1.0", "99.0.0", ""] {
+            assert!(!signed_for(ALPHA3, other), "{other}");
+        }
+        assert!(!signed_for(SIGNATURE, "99.0.0"), "the test fixture's name is not a setup's");
+        assert!(!signed_for("not base64!", "0.1.0-alpha.3") && !signed_for("", ""));
+    }
+
     /// Run by hand on a release built with `app\BUILD-INSTALLER.ps1 -Sign -Updates`, in a build whose `PUBKEY` is the key that signed it:
-    /// `PRISM_REAL_SETUP_DIR=<target\release-assets> cargo test -p prism-transcribe-app real_built -- --ignored`. The real, Azure-signed
+    /// `PRISM_REAL_SETUP_DIR=<target\release-assets> cargo test -p prism-transcribe-app real_built -- --ignored`. The real, code-signed
     /// setup must pass its update signature with the key built into this program, and the same file with one byte changed must not.
     #[test]
     #[ignore = "needs a setup built with -Updates; set PRISM_REAL_SETUP_DIR to its folder"]
@@ -282,17 +345,20 @@ mod tests {
         let signature = platform["signature"].as_str().unwrap().to_string();
         let name = platform["url"].as_str().unwrap().rsplit('/').next().unwrap().to_string();
         let bytes = std::fs::read(dir.join(&name)).unwrap();
-        let app = app();
+        let version = manifest["version"].as_str().unwrap();
+        assert!(signed_for(&signature, version) && !signed_for(&signature, "99.0.0"), "signed as this version's setup");
+        // Announced as what it is, to a program older than any release.
+        let app = app_at("0.0.1");
         let built_in = |s: &Server| Feed { endpoint: format!("{}/latest.json", s.base), pubkey: PUBKEY.to_string() };
 
-        let good = serve_signed("99.0.0", bytes.clone(), signature.clone(), 200);
+        let good = serve_signed(version, bytes.clone(), signature.clone(), 200);
         let update = block_on(check_update(app.handle(), &built_in(&good))).unwrap().expect("a newer version");
         assert_eq!(block_on(update.download(|_, _| {}, || {})).expect("the built setup passes its signature"), bytes);
 
         let mut changed = bytes;
         let middle = changed.len() / 2;
         changed[middle] ^= 1;
-        let bad = serve_signed("99.0.0", changed, signature, 200);
+        let bad = serve_signed(version, changed, signature, 200);
         let update = block_on(check_update(app.handle(), &built_in(&bad))).unwrap().expect("announced");
         assert!(block_on(update.download(|_, _| {}, || {})).is_err(), "one changed byte is refused");
     }

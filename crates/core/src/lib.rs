@@ -6,6 +6,7 @@ pub mod deid;
 pub mod edit;
 pub mod export;
 pub mod formats;
+pub mod local;
 pub mod model;
 pub mod package;
 pub mod project;

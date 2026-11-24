@@ -81,7 +81,8 @@ What a QDA program needs beside the words, in its terms.
   package marked `deidentified` has no `path`, and its `file_name` is the recording's id and file ending
   (`F001.wav`), because a file or folder name often holds a participant's or a site's name; the reader finds the
   recording by `fingerprint` or asks where it is. (The `.qdpx` export does the same: a de-identified one links
-  `relative://F001.wav`.)
+  `relative://F001.wav`.) A recording that is not linked on the computer that packages it (the project came from
+  elsewhere and nobody there has agreed to its place) is written the same way, without a `fingerprint`.
   `sha256` is the whole file's, taken at import. `fingerprint` is PrismQDA's media fingerprint: SHA-256 of the file
   size as 8 bytes little-endian, then the first MiB, then the last MiB (the whole file when it is smaller), so the
   recording can be found again after it moves. `kind` is `audio` or `video`.

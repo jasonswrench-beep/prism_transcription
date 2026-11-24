@@ -1,12 +1,21 @@
 //! The `media` protocol: the editor's audio and video element reads the open project's recordings from
 //! `http://media.localhost/<media id>`. Only files of the open project are served, in byte ranges so the player can
-//! seek, with a CORS header so the volume boost (Web Audio) may read the samples.
+//! seek, with a CORS header so the volume boost (Web Audio) may read the samples: for the app's own page only.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// The largest piece sent at once; the player asks for the next.
 const MAX_CHUNK: u64 = 4 * 1024 * 1024;
+
+/// The app's page: the built one, or the development server's in a debug build.
+pub fn allowed_origin() -> &'static str {
+    if tauri::is_dev() {
+        "http://localhost:5291"
+    } else {
+        "http://tauri.localhost"
+    }
+}
 
 pub struct Reply {
     pub status: u16,
@@ -43,11 +52,20 @@ pub fn parse_range(header: Option<&str>, len: u64) -> Option<(u64, u64)> {
     (start <= end && end < len).then_some((start, end))
 }
 
+/// No such recording, or one that is not to be opened.
+pub fn not_found() -> Reply {
+    Reply { status: 404, headers: vec![cors()], body: Vec::new() }
+}
+
+fn cors() -> (&'static str, String) {
+    ("Access-Control-Allow-Origin", allowed_origin().to_string())
+}
+
 pub fn serve(path: &Path, range: Option<&str>) -> Reply {
-    let cors = ("Access-Control-Allow-Origin", "*".to_string());
+    let cors = cors();
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
-        Err(_) => return Reply { status: 404, headers: vec![cors], body: Vec::new() },
+        Err(_) => return not_found(),
     };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let ct = ("Content-Type", content_type(path).to_string());
@@ -99,7 +117,12 @@ mod tests {
         assert!(r.headers.contains(&("Content-Type", "audio/mpeg".into())));
         assert_eq!(serve(&p, None).status, 200);
         assert_eq!(serve(&p, Some("bytes=300-")).status, 416);
-        assert_eq!(serve(&d.join("missing.wav"), None).status, 404);
+        let missing = serve(&d.join("missing.wav"), None);
+        assert_eq!(missing.status, 404);
+        for reply in [r, missing] {
+            let origin: Vec<_> = reply.headers.iter().filter(|(k, _)| *k == "Access-Control-Allow-Origin").collect();
+            assert!(origin.len() == 1 && origin[0].1.starts_with("http://") && origin[0].1 != "*", "{origin:?}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }

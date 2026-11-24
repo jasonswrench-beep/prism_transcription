@@ -107,7 +107,7 @@ the published file and community-1's copy give identical embeddings (cosine 1.00
 
 ## community-1
 
-Downloaded with Jason's account on 2026-11-17 after he accepted pyannote's form. `tools/export_community1.py` exported
+Downloaded with the maintainer's account on 2026-11-17, after accepting pyannote's form. `tools/export_community1.py` exported
 its segmentation network (largest difference from PyTorch 0.000027) and its embedding network (cosine 1.000000
 against pyannote's own path) to ONNX, with sherpa-onnx's metadata so the adapter loads both. Its PLDA and VBx
 clustering are arithmetic on two small arrays, not networks; they were not ported.
@@ -127,20 +127,20 @@ its embedding. Port VBx only if real focus groups show the pause labeller's clus
   crosstalk.
 - **whisper.cpp on the graphics card**, Whisper's word times, and Whisper with the voice detector in front of it (the
   stand-in's 10 % word error rate was without it, on 30-second windows, and is not comparable).
-- **FFmpeg** for video (phase 1). Note for Jason: OpenStage Author's ADR 0002 says "OpenStage has a rule against
+- **FFmpeg** for video (phase 1). Note for the maintainer: OpenStage Author's ADR 0002 says "OpenStage has a rule against
   shipping FFmpeg", while this spec plans an LGPL-only FFmpeg as a separate program. Worth settling before phase 1.
 
 ## Reproducing
 
 ```
 cargo build --release -p prism-transcribe-bench
-python -I tools/make_fixtures.py long --speakers 2 --minutes 60 --out D:/Prism-Transcribe-Bench/interview-60.wav
-python -I tools/make_fixtures.py long --speakers 8 --minutes 60 --out D:/Prism-Transcribe-Bench/focus-60.wav
-target\release\bench.exe D:\Prism-Transcribe-Bench\interview-60.wav --truth D:\Prism-Transcribe-Bench\interview-60.truth.json --speakers 2 --threads 8 --verify
-target\release\bench.exe D:\Prism-Transcribe-Bench\focus-60.wav --truth D:\Prism-Transcribe-Bench\focus-60.truth.json --threads 8 --verify
+python -I tools/make_fixtures.py long --speakers 2 --minutes 60 --out bench/interview-60.wav
+python -I tools/make_fixtures.py long --speakers 8 --minutes 60 --out bench/focus-60.wav
+target\release\bench.exe bench\interview-60.wav --truth bench\interview-60.truth.json --speakers 2 --threads 8 --verify
+target\release\bench.exe bench\focus-60.wav --truth bench\focus-60.truth.json --threads 8 --verify
 ```
 
 (`make_fixtures.py` needs a Python with kokoro, numpy, scipy and soundfile; the seed is fixed, so the files are the
 same each time.) `BENCH_WORDS=<file>` reuses recognized words between runs to compare speaker labellers only;
 `--labeller pyannote`, `--emb-model` and `--seg-model` select the alternatives in the tables. The heavy-pack stand-in
-is `tools/heavy_gpu_proxy.py`. Raw JSON reports from these runs are in `D:\Prism-Transcribe-Bench\` (not committed).
+is `tools/heavy_gpu_proxy.py`. Raw JSON reports from these runs are in the `bench` folder (not committed).

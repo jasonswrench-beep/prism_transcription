@@ -29,11 +29,12 @@ use std::path::{Path, PathBuf};
 pub const PRISMTX_FORMAT: &str = "prism-transcribe-package";
 pub const PRISMTX_VERSION: &str = "1.0";
 
-/// One recording to package: its project entry, its transcript, and where the recording is on disk.
+/// One recording to package: its project entry, its transcript, and where the recording is on disk (`None` when the
+/// recording is not linked: it is then packaged as a de-identified one is, with a neutral name and no place).
 pub struct Doc<'a> {
     pub media: &'a MediaFile,
     pub transcript: &'a Transcript,
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
 }
 
 /// PrismQDA's media fingerprint: SHA-256 of the file size (8 bytes, little endian), the first MiB and the last MiB.
@@ -69,8 +70,8 @@ fn speaker_name(t: &Transcript, id: &str) -> String {
 }
 
 /// The name a de-identified package gives a recording: its id and its file ending, nothing from its real name.
-fn neutral_name(m: &MediaFile, path: &Path) -> String {
-    match path.extension().and_then(|e| e.to_str()) {
+fn neutral_name(m: &MediaFile) -> String {
+    match Path::new(&m.source).extension().and_then(|e| e.to_str()) {
         Some(e) => format!("{}.{}", m.id, e.to_ascii_lowercase()),
         None => m.id.clone(),
     }
@@ -190,7 +191,8 @@ pub fn to_prismtx(docs: &[Doc], deidentified: bool, app_version: &str) -> std::i
         let id = &d.media.id;
         let mut t = d.transcript.clone();
         t.snapshots.clear();
-        let size = std::fs::metadata(&d.path).map(|m| m.len()).unwrap_or(d.media.bytes);
+        let size = d.path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(d.media.bytes);
+        let place = d.path.as_deref().filter(|_| !deidentified);
         let doc = DocumentOut {
             label: &d.media.fields.label,
             source_type: "transcript",
@@ -198,12 +200,12 @@ pub fn to_prismtx(docs: &[Doc], deidentified: bool, app_version: &str) -> std::i
             language: d.media.fields.language.as_deref(),
             media: MediaRef {
                 kind: kind_of(d.media),
-                file_name: if deidentified { neutral_name(d.media, &d.path) } else { d.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() },
-                path: (!deidentified).then(|| d.path.display().to_string().trim_start_matches(r"\\?\").to_string()),
+                file_name: place.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| neutral_name(d.media)),
+                path: place.map(|p| p.display().to_string().trim_start_matches(r"\\?\").to_string()),
                 size_bytes: size,
                 duration_ms: ms(d.media.duration),
                 sha256: d.media.sha256.clone(),
-                fingerprint: fingerprint(&d.path),
+                fingerprint: d.path.as_deref().and_then(fingerprint),
             },
             cases: cases(&t),
             turns_ms: t.turns.iter().map(|x| (x.speaker.clone(), ms(x.start), ms(x.end))).collect(),
@@ -326,7 +328,10 @@ pub fn to_qdpx(project_name: &str, docs: &[Doc], deidentified: bool, app_version
         sources.push_str(&format!(
             r#"<{element} guid="{sguid}" name="{}" path="{}" creatingUser="{user}" creationDateTime="{now}"><Transcript guid="{tguid}" name="{}" plainTextPath="internal://{tguid}.txt" creatingUser="{user}" creationDateTime="{now}">{sync}{selections}</Transcript></{element}>"#,
             x(&d.media.fields.label),
-            x(&if deidentified { format!("relative://{}", neutral_name(d.media, &d.path)) } else { absolute_uri(&d.path) }),
+            x(&match d.path.as_deref().filter(|_| !deidentified) {
+                Some(p) => absolute_uri(p),
+                None => format!("relative://{}", neutral_name(d.media)),
+            }),
             x(&format!("{} transcript", d.media.fields.label)),
         ));
         texts.push((format!("sources/{tguid}.txt"), text));
@@ -421,7 +426,7 @@ mod tests {
     #[test]
     fn prismtx_holds_the_model_without_snapshots() {
         let (m, t, _tmp) = doc_parts();
-        let bytes = to_prismtx(&[Doc { media: &m, transcript: &t, path: PathBuf::from(&m.source) }], true, "0.1.0").unwrap();
+        let bytes = to_prismtx(&[Doc { media: &m, transcript: &t, path: Some(PathBuf::from(&m.source)) }], true, "0.1.0").unwrap();
         let manifest: serde_json::Value = serde_json::from_str(&read(&bytes, "manifest.json")).unwrap();
         assert_eq!(manifest["format"], PRISMTX_FORMAT);
         assert_eq!(manifest["version"], "1.0");
@@ -443,7 +448,7 @@ mod tests {
         assert!(doc["media"].get("path").is_none(), "nor its folder");
         assert!(!bytes.windows(6).any(|w| w == b"int 07"));
 
-        let plain = to_prismtx(&[Doc { media: &m, transcript: &t, path: PathBuf::from(&m.source) }], false, "0.1.0").unwrap();
+        let plain = to_prismtx(&[Doc { media: &m, transcript: &t, path: Some(PathBuf::from(&m.source)) }], false, "0.1.0").unwrap();
         let doc: serde_json::Value = serde_json::from_str(&read(&plain, "F001/document.json")).unwrap();
         assert_eq!(doc["media"]["file_name"], "int 07.wav");
         assert!(doc["media"]["path"].as_str().unwrap().ends_with("int 07.wav"));
@@ -452,7 +457,7 @@ mod tests {
     #[test]
     fn a_deidentified_qdpx_links_the_recording_without_its_path() {
         let (m, t, _tmp) = doc_parts();
-        let bytes = to_qdpx("Study A", &[Doc { media: &m, transcript: &t, path: PathBuf::from(&m.source) }], true, "0.1.0").unwrap();
+        let bytes = to_qdpx("Study A", &[Doc { media: &m, transcript: &t, path: Some(PathBuf::from(&m.source)) }], true, "0.1.0").unwrap();
         let qde = read(&bytes, "project.qde");
         assert!(qde.contains(r#"path="relative://F001.wav""#), "{qde}");
         assert!(!qde.contains("absolute://") && !qde.contains("int 07"));
@@ -461,7 +466,7 @@ mod tests {
     #[test]
     fn qdpx_follows_refi_qda() {
         let (m, t, _tmp) = doc_parts();
-        let bytes = to_qdpx("Study A", &[Doc { media: &m, transcript: &t, path: PathBuf::from(&m.source) }], false, "0.1.0").unwrap();
+        let bytes = to_qdpx("Study A", &[Doc { media: &m, transcript: &t, path: Some(PathBuf::from(&m.source)) }], false, "0.1.0").unwrap();
         let qde = read(&bytes, "project.qde");
         assert!(qde.starts_with(r#"<?xml version="1.0" encoding="utf-8"?><Project xmlns="urn:QDA-XML:project:1.0" name="Study A""#));
         assert!(qde.contains("<AudioSource ") && qde.contains("path=\"absolute://"));

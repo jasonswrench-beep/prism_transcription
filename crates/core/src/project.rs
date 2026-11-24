@@ -12,6 +12,7 @@
 //! SHA-256 is stored at import and checked when the project opens.
 
 use crate::crypt::{self, CryptError, Lock};
+use crate::local;
 use crate::model::{ModelError, Transcript};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -44,11 +45,102 @@ pub enum ProjectError {
     HasTranscript(String),
     #[error("this project is password protected; unlock it with its password first")]
     Locked,
+    #[error("the project file is damaged: \"{0}\" is not a recording's id")]
+    BadId(String),
+    #[error("the transcript of {id} says it belongs to another recording, so it was not used")]
+    WrongTranscript { id: String },
+    #[error("{label} is not linked: {why}")]
+    NotLinked { label: String, why: NotLinked },
+    #[error("a recording on a network address cannot be linked: choose Copy media into project, or copy the recording to this computer first")]
+    NetworkLink,
+    #[error("this project had a password and no longer has one. Nothing is saved without it until you say so in the recordings list")]
+    ProtectionRemoved,
+    #[error("{0}'s transcript is still sealed with a password this project no longer has, so it was not replaced")]
+    StillSealed(String),
+    #[error("the {0} folder is a link to another place, so nothing in it was deleted")]
+    LinkedFolder(String),
     #[error("{0}")]
     Crypt(#[from] CryptError),
 }
 
 pub type Result<T> = std::result::Result<T, ProjectError>;
+
+/// Why a recording the project names is not opened. A project can come from someone else, so where it says a
+/// recording is decides nothing on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotLinked {
+    /// A network address, or anything else that is not a plain place on a drive or inside the project: opening it
+    /// could make Windows sign in to a server the project chose. Never opened.
+    Network,
+    /// A place on this computer that nobody here has linked or agreed to yet.
+    Unconfirmed,
+}
+
+impl std::fmt::Display for NotLinked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NotLinked::Network => "the project names a place that is not on one of this computer's drives, which is never opened. Choose the recording's file",
+            NotLinked::Unconfirmed => "the project names a file on this computer that nobody here has agreed to use. Agree in the recordings list, or choose the file",
+        })
+    }
+}
+
+/// A recording's id: F and digits. Ids become file names, so nothing else is let in.
+pub fn is_media_id(id: &str) -> bool {
+    id.strip_prefix('F').is_some_and(|n| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn check_id(id: &str) -> Result<()> {
+    if is_media_id(id) {
+        Ok(())
+    } else {
+        Err(ProjectError::BadId(id.into()))
+    }
+}
+
+enum Place {
+    /// `C:\...`: on a drive with a letter.
+    Drive,
+    /// Inside the project folder.
+    Inside,
+    Elsewhere,
+}
+
+/// What kind of place a project file's `source` is, from its text alone; nothing is opened or asked about.
+fn place(source: &str) -> Place {
+    let b = source.as_bytes();
+    let sep = |c: u8| c == b'/' || c == b'\\';
+    if b.is_empty() || source.chars().any(|c| c.is_control()) {
+        return Place::Elsewhere;
+    }
+    if cfg!(windows) {
+        if b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && sep(b[2]) && !sep(b[3]) && !source[3..].contains(':') {
+            return Place::Drive;
+        }
+    } else if b[0] == b'/' && b.get(1) != Some(&b'/') {
+        return Place::Drive;
+    }
+    // ".." and what Windows may read as it (".. ", "...").
+    let up = |part: &str| !part.is_empty() && part != "." && part.trim_matches(['.', ' ']).is_empty();
+    if sep(b[0]) || source.contains(':') || source.split(['/', '\\']).any(up) {
+        return Place::Elsewhere;
+    }
+    Place::Inside
+}
+
+/// The text a link to `original` (canonically `canonical`) is stored as. A mapped drive keeps its letter: Windows
+/// gives the network address behind it, which is not stored or opened.
+fn link_text(original: &Path, canonical: &Path) -> Result<String> {
+    let plain = |p: &Path| {
+        let s = p.to_string_lossy().into_owned();
+        match s.strip_prefix(r"\\?\") {
+            Some(rest) if !rest.starts_with(r"UNC\") => rest.to_string(),
+            _ => s,
+        }
+    };
+    [plain(canonical), plain(&std::path::absolute(original)?)].into_iter().find(|s| matches!(place(s), Place::Drive)).ok_or(ProjectError::NetworkLink)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -179,6 +271,8 @@ pub enum MediaCheck {
     /// The file is there but its SHA-256 differs from the one stored at import.
     Changed { sha256: String },
     Missing,
+    /// Not opened, so nothing is known about the file.
+    NotLinked { why: NotLinked },
 }
 
 pub struct Project {
@@ -207,6 +301,16 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// A symbolic link or a junction. (A file OneDrive keeps in the cloud is neither.)
+fn is_link(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+fn sealed_file(p: &Path) -> bool {
+    let mut start = [0u8; crypt::MAGIC.len()];
+    std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut start)).is_ok() && crypt::is_sealed(&start)
+}
+
 fn remove_if_there(p: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(p) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -228,6 +332,20 @@ pub fn sha256_file(path: &Path) -> std::io::Result<(String, u64)> {
         h.update(&buf[..n]);
     }
     Ok((h.finalize().iter().map(|b| format!("{b:02x}")).collect(), n_total))
+}
+
+/// Remove the files in `dir` that belong to one recording (`<id>.something`).
+fn remove_for(dir: &Path, id: &str, which: impl Fn(&str) -> bool) -> Result<()> {
+    if is_link(dir) {
+        return Err(ProjectError::LinkedFolder(dir.file_name().unwrap_or_default().to_string_lossy().into_owned()));
+    }
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.split('.').next() == Some(id) && which(&name) {
+            remove_if_there(&e.path())?;
+        }
+    }
+    Ok(())
 }
 
 impl Project {
@@ -261,12 +379,7 @@ impl Project {
         let p = Project::open_file(path)?;
         if p.file.id.is_empty() {
             // A project from before phase 4: give it its id once, under the lock that guards the project file.
-            return Project::update(&p.dir, |q| {
-                if q.file.id.is_empty() {
-                    q.file.id = new_id();
-                }
-                Ok(Project { dir: q.dir.clone(), file: q.file.clone() })
-            });
+            return Project::update(&p.dir, |q| Ok(Project { dir: q.dir.clone(), file: q.file.clone() }));
         }
         Ok(p)
     }
@@ -286,6 +399,7 @@ impl Project {
             return Err(ProjectError::NewerSchema(version));
         }
         let pf: ProjectFile = serde_json::from_value(v)?;
+        pf.files.iter().map(|m| &m.id).chain(pf.queue.items.iter().map(|i| &i.id)).try_for_each(|id| check_id(id))?;
         std::fs::create_dir_all(dir.join("transcripts"))?;
         std::fs::create_dir_all(dir.join("temp"))?;
         Ok(Project { dir, file: pf })
@@ -313,14 +427,57 @@ impl Project {
         self.file.files.iter_mut().find(|m| m.id == id).ok_or_else(|| ProjectError::NoSuchMedia(id.into()))
     }
 
-    /// The recording's path on disk.
-    pub fn media_path(&self, m: &MediaFile) -> PathBuf {
-        let p = PathBuf::from(&m.source);
-        if p.is_absolute() {
-            p
-        } else {
-            self.dir.join(p)
+    /// The recording's path on disk, or why it is not to be opened. Every use of a recording goes through here, and
+    /// nothing outside this computer is touched to decide: a place inside the project (not through a link), or one on
+    /// a drive that the person here linked or agreed to.
+    pub fn media_path(&self, m: &MediaFile) -> Result<PathBuf> {
+        match self.link_state(m) {
+            Ok(p) => Ok(p),
+            Err(why) => Err(ProjectError::NotLinked { label: m.fields.label.clone(), why }),
         }
+    }
+
+    fn link_state(&self, m: &MediaFile) -> std::result::Result<PathBuf, NotLinked> {
+        match place(&m.source) {
+            Place::Drive if local::link_agreed(&self.file.id, &m.source) => Ok(PathBuf::from(&m.source)),
+            Place::Drive => Err(NotLinked::Unconfirmed),
+            Place::Elsewhere => Err(NotLinked::Network),
+            Place::Inside => {
+                let mut p = self.dir.clone();
+                for part in m.source.split(['/', '\\']).filter(|x| !x.is_empty()) {
+                    p.push(part);
+                    if is_link(&p) {
+                        return Err(NotLinked::Network);
+                    }
+                }
+                Ok(p)
+            }
+        }
+    }
+
+    /// The recordings that are not opened, and why: (id, why, the place the project names).
+    pub fn not_linked(&self) -> Vec<(String, NotLinked, String)> {
+        self.file.files.iter().filter_map(|m| self.link_state(m).err().map(|why| (m.id.clone(), why, m.source.clone()))).collect()
+    }
+
+    /// The person here agrees that the project may use these places (as [`Project::not_linked`] gave them). Only ones
+    /// still in the project, on a drive, are taken.
+    pub fn agree_links(&self, sources: &[String]) {
+        for m in self.file.files.iter().filter(|m| sources.contains(&m.source) && matches!(place(&m.source), Place::Drive)) {
+            local::agree_link(&self.file.id, &m.source);
+        }
+    }
+
+    /// Link a recording to the file the person chose. Its SHA-256 stays the one from import, so another file shows as
+    /// changed.
+    pub fn relink(dir: &Path, id: &str, chosen: &Path) -> Result<()> {
+        let source = link_text(chosen, &std::fs::canonicalize(chosen)?)?;
+        Project::update(dir, |p| {
+            p.media_mut(id)?.source = source.clone();
+            p.media_mut(id)?.copied = false;
+            local::agree_link(&p.file.id, &source);
+            Ok(())
+        })
     }
 
     fn next_id(&self) -> String {
@@ -331,17 +488,20 @@ impl Project {
     /// Add a recording: hash it (and copy it into `media/` when `copy` is set). Decoding and the 16 kHz copy are
     /// the media crate's job; the caller fills `duration` and `has_video` afterwards.
     pub fn add_media(&mut self, original: &Path, mut fields: ImportFields, copy: bool) -> Result<String> {
-        let original = std::fs::canonicalize(original)?;
+        let chosen = original;
+        let original = std::fs::canonicalize(chosen)?;
+        let link = if copy { None } else { Some(link_text(chosen, &original)?) };
         let (sha256, bytes) = sha256_file(&original)?;
         let id = self.next_id();
-        let source = if copy {
+        let source = if let Some(link) = link {
+            local::agree_link(&self.file.id, &link);
+            link
+        } else {
             let dir = self.dir.join("media");
             std::fs::create_dir_all(&dir)?;
             let name = format!("{id}-{}", original.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
             std::fs::copy(&original, dir.join(&name))?;
             format!("media/{name}")
-        } else {
-            original.to_string_lossy().trim_start_matches(r"\\?\").to_string()
         };
         if fields.label.trim().is_empty() {
             fields.label = original.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| id.clone());
@@ -358,11 +518,11 @@ impl Project {
             .files
             .iter()
             .map(|m| {
-                let p = self.media_path(m);
-                let state = match sha256_file(&p) {
-                    Err(_) => MediaCheck::Missing,
-                    Ok((h, _)) if h == m.sha256 => MediaCheck::Unchanged,
-                    Ok((h, _)) => MediaCheck::Changed { sha256: h },
+                let state = match self.link_state(m).map(|p| sha256_file(&p)) {
+                    Err(why) => MediaCheck::NotLinked { why },
+                    Ok(Err(_)) => MediaCheck::Missing,
+                    Ok(Ok((h, _))) if h == m.sha256 => MediaCheck::Unchanged,
+                    Ok(Ok((h, _))) => MediaCheck::Changed { sha256: h },
                 };
                 (m.id.clone(), state)
             })
@@ -383,6 +543,24 @@ impl Project {
         self.file.lock.is_some()
     }
 
+    /// Whether the project had a password and the project file no longer says so, other than by turning it off here:
+    /// saving then would write plain text where the person expects it sealed.
+    pub fn protection_removed(&self) -> bool {
+        !self.is_protected() && (local::was_protected(&self.file.id) || self.file.files.iter().any(|m| self.still_sealed(&m.id)))
+    }
+
+    /// A transcript sealed under a password the project no longer has.
+    fn still_sealed(&self, id: &str) -> bool {
+        !self.is_protected() && self.locked_path(id).exists() && !self.transcript_path(id).exists()
+    }
+
+    /// The person says the project may go on without its password.
+    pub fn accept_unprotected(&self) {
+        if !self.is_protected() {
+            local::set_protected(&self.file.id, false);
+        }
+    }
+
     /// Whether the transcripts can be read now: not protected, or unlocked in this session.
     pub fn is_unlocked(&self) -> bool {
         !self.is_protected() || crypt::key_for(&self.dir).is_some()
@@ -401,6 +579,9 @@ impl Project {
     /// Bytes as the project stores them: sealed when it is password protected.
     pub fn seal_if_protected(&self, data: &[u8]) -> Result<Vec<u8>> {
         if !self.is_protected() {
+            if local::was_protected(&self.file.id) {
+                return Err(ProjectError::ProtectionRemoved);
+            }
             return Ok(data.to_vec());
         }
         let key = crypt::key_for(&self.dir).ok_or(ProjectError::Locked)?;
@@ -408,6 +589,7 @@ impl Project {
     }
 
     pub fn load_transcript(&self, id: &str) -> Result<Option<Transcript>> {
+        check_id(id)?;
         // Turning protection on or off can be cut short by a crash and leave both files; the one in the project's
         // current mode was written last.
         let (sealed, plain) = (self.locked_path(id), self.transcript_path(id));
@@ -417,16 +599,25 @@ impl Project {
             _ => plain,
         };
         let bytes = self.read_maybe_sealed(&p)?;
-        Ok(Some(Transcript::from_json(&String::from_utf8_lossy(&bytes))?))
+        let t = Transcript::from_json(&String::from_utf8_lossy(&bytes))?;
+        if t.media != id {
+            return Err(ProjectError::WrongTranscript { id: id.into() });
+        }
+        Ok(Some(t))
     }
 
     pub fn save_transcript(&self, t: &Transcript) -> Result<()> {
-        let json = t.to_json();
+        check_id(&t.media)?;
+        let m = self.media(&t.media)?;
+        if self.still_sealed(&t.media) {
+            return Err(ProjectError::StillSealed(m.fields.label.clone()));
+        }
+        let data = self.seal_if_protected(t.to_json().as_bytes())?;
         if self.is_protected() {
-            write_atomic(&self.locked_path(&t.media), &self.seal_if_protected(json.as_bytes())?)?;
+            write_atomic(&self.locked_path(&t.media), &data)?;
             remove_if_there(&self.transcript_path(&t.media))?;
         } else {
-            write_atomic(&self.transcript_path(&t.media), json.as_bytes())?;
+            write_atomic(&self.transcript_path(&t.media), &data)?;
             remove_if_there(&self.locked_path(&t.media))?;
         }
         Ok(())
@@ -436,6 +627,11 @@ impl Project {
     pub fn unlock(&self, password: &str) -> Result<()> {
         let lock = self.file.lock.as_ref().ok_or(ProjectError::Locked)?;
         crypt::remember(&self.dir, crypt::open_lock(lock, password)?);
+        local::set_protected(&self.file.id, true);
+        // Earlier versions (up to 0.1.0-alpha.3) wrote job checkpoints, which hold recognised words, in plain text.
+        for m in &self.file.files {
+            let _ = self.remove_temp(&m.id, |name| name.contains(".job.") && !sealed_file(&self.temp_dir().join(name)));
+        }
         Ok(())
     }
 
@@ -446,6 +642,9 @@ impl Project {
             if !p.is_unlocked() {
                 return Err(ProjectError::Locked);
             }
+            if p.protection_removed() {
+                return Err(ProjectError::ProtectionRemoved);
+            }
             let ids: Vec<String> = p.file.files.iter().map(|m| m.id.clone()).collect();
             let all: Vec<Transcript> = ids.iter().filter_map(|id| p.load_transcript(id).transpose()).collect::<Result<_>>()?;
             match password {
@@ -453,16 +652,31 @@ impl Project {
                     let (lock, key) = crypt::new_lock(pw)?;
                     p.file.lock = Some(lock);
                     crypt::remember(&p.dir, key);
+                    // The project file first, so a crash part way leaves files the project can still read.
+                    p.save()?;
+                    for t in &all {
+                        p.save_transcript(t)?;
+                    }
+                    local::set_protected(&p.file.id, true);
                 }
                 None => {
+                    // The plain transcripts first, the project file next, the sealed ones last: whenever it is cut
+                    // short, every transcript can be read in the mode the project file says.
+                    for t in &all {
+                        write_atomic(&p.transcript_path(&t.media), t.to_json().as_bytes())?;
+                    }
                     p.file.lock = None;
+                    p.save()?;
+                    local::set_protected(&p.file.id, false);
+                    for t in &all {
+                        remove_if_there(&p.locked_path(&t.media))?;
+                    }
                     crypt::forget(&p.dir);
                 }
             }
-            // The project file first, so a crash part way leaves files the project can still read.
-            p.save()?;
-            for t in &all {
-                p.save_transcript(t)?;
+            // Checkpoints hold recognised words: ones from before are plain, or sealed under a key that is gone.
+            for id in &ids {
+                p.remove_temp(id, |_| true)?;
             }
             Ok(())
         })
@@ -475,6 +689,9 @@ impl Project {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut p = Project::open_file(dir)?;
+        if p.file.id.is_empty() {
+            p.file.id = new_id();
+        }
         let r = f(&mut p)?;
         p.save()?;
         Ok(r)
@@ -493,26 +710,32 @@ impl Project {
             p.file.queue.remove(id);
             p.file.queue.rev += 1;
             for d in [p.temp_dir(), p.cache_dir()] {
-                if let Ok(rd) = std::fs::read_dir(&d) {
-                    for e in rd.flatten() {
-                        let name = e.file_name().to_string_lossy().into_owned();
-                        if name.split('.').next() == Some(id) {
-                            let _ = std::fs::remove_file(e.path());
-                        }
-                    }
-                }
+                // The entry goes either way; a linked folder's files are left alone.
+                let _ = remove_for(&d, id, |_| true);
             }
             Ok(())
         })
     }
 
+    /// Remove one recording's files in `temp` that `which` (given the file's name) picks.
+    pub fn remove_temp(&self, id: &str, which: impl Fn(&str) -> bool) -> Result<()> {
+        check_id(id)?;
+        remove_for(&self.temp_dir(), id, which)
+    }
+
     /// Remove temporary audio and job files left behind (the "Clean up" button). Returns how many were removed.
     pub fn clean_up(&self) -> Result<usize> {
+        if is_link(&self.temp_dir()) {
+            return Err(ProjectError::LinkedFolder("temp".into()));
+        }
         let mut n = 0;
         if let Ok(rd) = std::fs::read_dir(self.temp_dir()) {
             for e in rd.flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                if is_link(&p) {
+                    // The link goes; what it points at stays.
+                    std::fs::remove_dir(&p).or_else(|_| std::fs::remove_file(&p))?;
+                } else if p.is_dir() {
                     std::fs::remove_dir_all(&p)?;
                 } else {
                     std::fs::remove_file(&p)?;
@@ -559,11 +782,15 @@ mod tests {
     #[test]
     fn transcripts_save_and_load() {
         let tmp = tempfile::tempdir().unwrap();
-        let p = Project::create(tmp.path(), "x").unwrap();
+        let mut p = Project::create(tmp.path(), "x").unwrap();
         assert!(p.load_transcript("F001").unwrap().is_none());
-        let t = crate::model::tests::sample();
+        let rec = tmp.path().join("a.wav");
+        std::fs::write(&rec, b"RIFF").unwrap();
+        let id = p.add_media(&rec, ImportFields::default(), false).unwrap();
+        let mut t = crate::model::tests::sample();
+        t.media = id.clone();
         p.save_transcript(&t).unwrap();
-        assert_eq!(p.load_transcript("F1").unwrap().unwrap(), t);
+        assert_eq!(p.load_transcript(&id).unwrap().unwrap(), t);
         std::fs::write(p.temp_dir().join("chunk.wav"), b"x").unwrap();
         assert_eq!(p.clean_up().unwrap(), 1);
     }

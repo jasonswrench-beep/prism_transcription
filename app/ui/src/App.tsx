@@ -37,6 +37,7 @@ import {
   type Settings,
   type Transcript,
   type TrackMode,
+  type NotLinked,
 } from './api';
 import { duration, hms, LOW_CONFIDENCE, progressText, errorText, languageCode, sentence } from './format';
 import { Editor } from './editor/Editor';
@@ -180,6 +181,19 @@ export function App() {
     setImportPaths(Array.isArray(picked) ? picked : [picked]);
   };
 
+  const chooseFile = async (f: MediaFile) => {
+    const path = await open({ title: `The recording of ${f.label}`, filters: [{ name: 'Audio and video', extensions: MEDIA_EXTENSIONS }] });
+    if (typeof path !== 'string') return;
+    try {
+      const p = await api.relinkMedia(f.id, path);
+      setProject(p);
+      const changed = p.warnings.some(([id, c]) => id === f.id && c.state === 'changed');
+      setNotice(changed ? `${f.label} is linked, but this file is not the same as the one that was imported. Check that it is the right recording.` : `${f.label} is linked to ${path}.`);
+    } catch (e) {
+      setNotice(message(e));
+    }
+  };
+
   const openEditor = async (f: MediaFile) => {
     const t = await api.transcript(f.id);
     if (t) setEditing({ file: f, transcript: t });
@@ -306,6 +320,7 @@ export function App() {
               </div>
             </div>
             <QueuePanel queue={queue} files={project.files} summary={summary} onQueue={takeQueue} onNotice={setNotice} onDismissSummary={() => setSummary(null)} />
+            <SharedProjectWarnings project={project} onProject={setProject} onNotice={setNotice} />
             {importing > 0 && <p className="hint" role="status">Importing {importing} file{importing === 1 ? '' : 's'}…</p>}
             {project.files.length === 0 ? (
               <p className="hint">No recordings yet. Import one to begin.</p>
@@ -327,6 +342,8 @@ export function App() {
                     onExport={() => setExporting([f])}
                     onEdit={() => openEditor(f)}
                     onDetails={() => setDetails(f)}
+                    notLinked={project.not_linked.find(([id]) => id === f.id)?.[1] ?? null}
+                    onChooseFile={() => chooseFile(f)}
                     onRemove={async () => {
                       try {
                         setProject(await api.removeMedia(f.id));
@@ -364,7 +381,7 @@ export function App() {
         {project?.protected && <span>{project.locked ? 'Transcripts sealed and locked' : 'Transcripts password protected'}</span>}
         {project && <span>{project.ffmpeg ? 'FFmpeg found: video can be imported' : 'No FFmpeg: video and some audio formats cannot be imported'}</span>}
         {project && (
-          <Button className="quiet" isDisabled={job !== null} onPress={async () => setNotice(`Removed ${await api.cleanUp()} temporary file(s).`)}>
+          <Button className="quiet" isDisabled={job !== null} onPress={() => api.cleanUp().then((n) => setNotice(`Removed ${n} temporary file(s).`), (e) => setNotice(message(e)))}>
             Clean up temporary files
           </Button>
         )}
@@ -456,8 +473,57 @@ export function App() {
   );
 }
 
+/** What a project from elsewhere asks before it is used: recordings on this computer nobody here has agreed to, and a
+ *  password that is gone. */
+function SharedProjectWarnings(props: { project: ProjectView; onProject: (p: ProjectView) => void; onNotice: (s: string) => void }) {
+  const { project } = props;
+  const waiting = project.not_linked.filter(([, why]) => why === 'unconfirmed');
+  const act = async (f: () => Promise<ProjectView>) => {
+    try {
+      props.onProject(await f());
+    } catch (e) {
+      props.onNotice(message(e));
+    }
+  };
+  return (
+    <>
+      {project.protection_removed && (
+        <div className="warning" role="alert">
+          <p>
+            This project had a password and no longer has one. If you did not turn it off, someone may have changed the project: ask whoever shared it.
+            Nothing is saved until you decide, because it would be saved as plain text. A transcript that is still sealed is never replaced.
+          </p>
+          <div className="row">
+            <Button onPress={() => act(api.acceptUnprotected)}>Go on without a password</Button>
+          </div>
+        </div>
+      )}
+      {waiting.length > 0 && (
+        <div className="warning" role="alert">
+          <p>
+            This project names {waiting.length === 1 ? 'a recording' : `${waiting.length} recordings`} on this computer that {waiting.length === 1 ? 'has' : 'have'} not been
+            used in it here before. If you know {waiting.length === 1 ? 'it' : 'them'}, say so once:
+          </p>
+          <ul>
+            {waiting.map(([id, , place]) => (
+              <li key={id}>
+                {project.files.find((f) => f.id === id)?.label ?? id}: <span className="path">{place}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="row">
+            <Button onPress={() => act(() => api.agreeMedia(waiting.map(([, , place]) => place)))}>Use {waiting.length === 1 ? 'this recording' : 'these recordings'}</Button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function FileRow(props: {
   file: MediaFile;
+  notLinked: NotLinked | null;
+  onChooseFile: () => void;
   selected: boolean;
   job: { progress: Progress | null } | null;
   busy: boolean;
@@ -514,7 +580,7 @@ function FileRow(props: {
             </Button>
           )}
           {!importFailed && (
-            <Button className={done ? undefined : 'primary'} isDisabled={props.queued || !props.modelsReady} onPress={props.onTranscribe} aria-label={`${transcribeWords}: ${f.label}`}>
+            <Button className={done ? undefined : 'primary'} isDisabled={props.queued || !props.modelsReady || props.notLinked !== null} onPress={props.onTranscribe} aria-label={`${transcribeWords}: ${f.label}`}>
               {transcribeWords}
             </Button>
           )}
@@ -526,12 +592,22 @@ function FileRow(props: {
           <Button isDisabled={props.busy} onPress={props.onDetails} aria-label={`Details of ${f.label}`}>
             Details…
           </Button>
+          {props.notLinked && (
+            <Button onPress={props.onChooseFile} aria-label={`Choose the file of ${f.label}…`}>
+              Choose file…
+            </Button>
+          )}
           {!done && !props.queued && (
             <Button className="quiet" onPress={props.onRemove} aria-label={`Remove ${f.label} from the project`}>
               Remove
             </Button>
           )}
         </div>
+      )}
+      {props.notLinked && (
+        <p className="hint">
+          Not linked: {props.notLinked === 'network' ? "the project names a place that is not on one of this computer's drives, which is never opened." : 'nobody here has agreed to use this recording yet.'}
+        </p>
       )}
       {f.error && <p className="error">{sentence(importFailed ? `It could not be imported: ${f.error}` : f.error)}</p>}
     </li>

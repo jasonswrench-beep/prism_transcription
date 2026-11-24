@@ -151,17 +151,61 @@ fn wav16_path(p: &Project, id: &str) -> PathBuf {
     p.temp_dir().join(format!("{id}.16k.wav"))
 }
 
+/// Temporary audio, deleted when what needed it ends, however it ends.
+struct TempAudio(PathBuf);
+
+impl Drop for TempAudio {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A job's checkpoint in the project's `temp`, sealed when the project is password protected.
+struct Checkpoint<'a> {
+    project: &'a Project,
+    path: PathBuf,
+}
+
+impl job::Store for Checkpoint<'_> {
+    fn load(&self) -> Option<Vec<u8>> {
+        let data = std::fs::read(&self.path).ok()?;
+        // A checkpoint in the other mode is not this project's as it is now: start again, and do not leave it.
+        if self.project.is_protected() != prism_transcribe_core::crypt::is_sealed(&data) {
+            self.clear();
+            return None;
+        }
+        self.project.read_maybe_sealed(&self.path).ok()
+    }
+
+    fn save(&self, data: &[u8]) -> prism_transcribe_speech::Result<()> {
+        let data = self.project.seal_if_protected(data).map_err(|e| SpeechError::Io(std::io::Error::other(e.to_string())))?;
+        Ok(prism_transcribe_core::project::write_atomic(&self.path, &data)?)
+    }
+
+    fn clear(&self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// What this computer remembers about projects, beside the settings; see [`prism_transcribe_core::local`].
+pub fn projects_file() -> PathBuf {
+    Settings::path().with_file_name("projects.json")
+}
+
 /// Import a recording: hash it, link or copy it, make the 16 kHz copy and measure it. On a decoding failure the file
-/// stays in the project marked Failed, with the reason, so the user sees what went wrong.
+/// stays in the project marked Failed, with the reason, so the user sees what went wrong. The 16 kHz copy is deleted
+/// once it has been measured; transcribing makes it again.
 pub fn import(dir: &Path, file: &Path, fields: ImportFields, copy: bool, ffmpeg: Option<&Path>, progress: &mut dyn FnMut(f64) -> bool) -> Result<String> {
     let (id, src, wav16) = Project::update(dir, |p| {
         let id = p.add_media(file, fields, copy)?;
-        let src = p.media_path(p.media(&id)?);
+        let src = p.media_path(p.media(&id)?)?;
         Ok((id.clone(), src, wav16_path(p, &id)))
     })?;
-    match media::to_16k_wav(&src, &wav16, ffmpeg, progress) {
+    let wav16 = TempAudio(wav16);
+    let wav16 = &wav16.0;
+    match media::to_16k_wav(&src, wav16, ffmpeg, progress) {
         Ok(info) => {
-            if let Ok(pk) = media::peaks_from_wav(&wav16, PEAKS_PER_SECOND) {
+            if let Ok(pk) = media::peaks_from_wav(wav16, PEAKS_PER_SECOND) {
                 let p = Project::open(dir)?;
                 std::fs::create_dir_all(p.cache_dir())?;
                 std::fs::write(peaks_path(&p, &id), pk.iter().map(|x| *x as u8).collect::<Vec<u8>>())?;
@@ -295,14 +339,20 @@ fn recognizer(pack: &ModelPack, settings: &Settings, model_dir: &Path, work: &Pa
 /// Transcribe one recording and save the transcript (raw output kept as version 0). The pack comes from
 /// [`choose_pack`]; a file marked one-microphone-per-person is transcribed track by track (or channel by channel),
 /// each a known speaker, with no diarization. The job resumes from its checkpoint after a cancel or a crash.
-/// Temporary audio is deleted when the job ends.
+/// Temporary audio is deleted when the job ends, however it ends; the checkpoint stays only after a cancel (or a
+/// crash), sealed when the project is password protected.
 pub fn transcribe(dir: &Path, id: &str, settings: &Settings, progress: &mut dyn FnMut(Progress) -> bool) -> Result<Transcript> {
     // A locked project could not save the result; say so before the long work, not after.
-    if !Project::open(dir)?.is_unlocked() {
+    let project = Project::open(dir)?;
+    if !project.is_unlocked() {
         return Err(ProjectError::Locked.into());
     }
+    if project.protection_removed() {
+        return Err(ProjectError::ProtectionRemoved.into());
+    }
     let model_dir = settings.model_dir();
-    let m0 = Project::open(dir)?.media(id)?.clone();
+    let m0 = project.media(id)?.clone();
+    let src = project.media_path(&m0)?;
     let pack = choose_pack(&m0.fields);
     let status = pack_status(settings, pack);
     if !status.installed {
@@ -313,13 +363,13 @@ pub fn transcribe(dir: &Path, id: &str, settings: &Settings, progress: &mut dyn 
         }));
     }
     let started = std::time::Instant::now();
-    let (m, src, wav16, checkpoint, temp) = Project::update(dir, |p| {
-        let m = p.media(id)?.clone();
-        let src = p.media_path(&m);
-        p.media_mut(id)?.status = MediaStatus::Transcribing;
-        Ok((m, src, wav16_path(p, id), p.temp_dir().join(format!("{id}.job.json")), p.temp_dir()))
+    let m = Project::update(dir, |p| {
+        let m = p.media_mut(id)?;
+        m.status = MediaStatus::Transcribing;
+        Ok(m.clone())
     })?;
-    let mut leftovers: Vec<PathBuf> = vec![wav16.clone()];
+    let temp = project.temp_dir();
+    let checkpoint = |name: String| Checkpoint { project: &project, path: temp.join(name) };
     let result = (|| -> Result<Transcript> {
         let threads = settings.threads();
         let vad = SileroVad::new(&model_dir, 0.2, 20.0)?;
@@ -333,21 +383,16 @@ pub fn transcribe(dir: &Path, id: &str, settings: &Settings, progress: &mut dyn 
         }
         let key = |extra: &str| format!("{}|{}|{:?}|{:?}|{}|{}|{extra}", m.sha256, pack.id, opts.expected_speakers, opts.language, opts.chunk_seconds, opts.regap_seconds);
         let mut t = if m.fields.tracks == TrackMode::Mixed {
-            if !wav16.exists() {
-                media::to_16k_wav(&src, &wav16, settings.ffmpeg().as_deref(), &mut |_| true)?;
-            }
-            let audio = wav::read_wav(&wav16)?;
+            let wav16 = TempAudio(wav16_path(&project, id));
+            media::to_16k_wav(&src, &wav16.0, settings.ffmpeg().as_deref(), &mut |_| true)?;
+            let audio = wav::read_wav(&wav16.0)?;
             let labeller = PauseLabeller::new(&model_dir, threads, 0.6, 1.5, None)?;
-            let out = job::run(&audio.samples, &vad, asr.as_ref(), &labeller, &opts, &checkpoint, &key("mixed"), progress)?;
+            let out = job::run(&audio.samples, &vad, asr.as_ref(), &labeller, &opts, &checkpoint(format!("{id}.job.json")), &key("mixed"), progress)?;
             to_transcript(id, out.turns, None)
         } else {
             let (split, word) = if m.fields.tracks == TrackMode::Tracks { (media::Split::Tracks, "Track") } else { (media::Split::Channels, "Channel") };
             let part = |k: usize| temp.join(format!("{id}.{}{k}.16k.wav", word.to_lowercase()));
-            let mut parts: Vec<PathBuf> = (0..).map(part).take_while(|p| p.exists()).collect();
-            if parts.len() < 2 {
-                parts = media::split_16k(&src, split, &part, settings.ffmpeg().as_deref(), &mut |_| true)?;
-            }
-            leftovers.extend(parts.iter().cloned());
+            let parts = media::split_16k(&src, split, &part, settings.ffmpeg().as_deref(), &mut |_| true)?;
             let audio: Vec<Vec<f32>> = parts.iter().map(|p| wav::read_wav(p).map(|a| a.samples)).collect::<std::result::Result<_, _>>()?;
             let slices: Vec<&[f32]> = audio.iter().map(|a| a.as_slice()).collect();
             let masks = pipeline::dominance_masks(&slices, 10.0);
@@ -360,7 +405,7 @@ pub fn transcribe(dir: &Path, id: &str, settings: &Settings, progress: &mut dyn 
             for (k, (samples, mask)) in audio.iter().zip(masks).enumerate() {
                 let samples = &pipeline::apply_mask(samples, &mask);
                 let mvad = MaskedVad { inner: &vad, mask };
-                let cp = temp.join(format!("{id}.job.{}{k}.json", word.to_lowercase()));
+                let cp = checkpoint(format!("{id}.job.{}{k}.json", word.to_lowercase()));
                 // One progress bar for all the tracks: each track is an equal share.
                 let mut each = |p: Progress| match p {
                     Progress::Recognize { done, total, seconds } => progress(Progress::Recognize { done: k * total.max(1) + done, total: n * total.max(1), seconds }),
@@ -387,20 +432,20 @@ pub fn transcribe(dir: &Path, id: &str, settings: &Settings, progress: &mut dyn 
         Ok(t) if t.turns.is_empty() => Err(EngineError::NoSpeech(m.fields.label.clone())),
         r => r,
     };
+    // Whatever happened, the temporary audio goes. A cancelled job keeps its checkpoints, so the next run carries on; a
+    // finished or failed one keeps nothing.
+    let cancelled = matches!(result, Err(EngineError::Speech(SpeechError::Cancelled)));
+    let swept = project.remove_temp(id, |name| !(cancelled && name.contains(".job.")));
     // Transcribing again: an earlier transcript stays the file's transcript until a new one replaces it, so a
     // cancel or a failure leaves it there to edit and export.
     let had_transcript = { let p = Project::open(dir)?; p.transcript_path(id).exists() || p.locked_path(id).exists() };
     match result {
         Ok(t) => {
             Project::open(dir)?.save_transcript(&t)?;
-            set_status(dir, id, MediaStatus::Transcribed, None)?;
-            for p in leftovers {
-                let _ = std::fs::remove_file(p);
-            }
+            set_status(dir, id, MediaStatus::Transcribed, swept.err().map(|e| format!("It was transcribed, but its temporary files could not be deleted: {e}")))?;
             Ok(t)
         }
         Err(EngineError::Speech(SpeechError::Cancelled)) => {
-            // Keep the 16 kHz copies and the checkpoints: the next run carries on.
             set_status(dir, id, if had_transcript { MediaStatus::Transcribed } else { MediaStatus::Imported }, None)?;
             Err(EngineError::Speech(SpeechError::Cancelled))
         }
@@ -409,9 +454,6 @@ pub fn transcribe(dir: &Path, id: &str, settings: &Settings, progress: &mut dyn 
                 set_status(dir, id, MediaStatus::Transcribed, Some(format!("Transcribing it again did not work, so the earlier transcript is kept: {e}")))?;
             } else {
                 set_status(dir, id, MediaStatus::Failed, Some(e.to_string()))?;
-            }
-            for p in leftovers.iter().filter(|_| matches!(e, EngineError::NoSpeech(_))) {
-                let _ = std::fs::remove_file(p);
             }
             Err(e)
         }
@@ -443,16 +485,13 @@ pub fn find_speakers_again(dir: &Path, id: &str, turns: &[Turn], expected: Optio
     models::verify(&LIGHT_PACK, &model_dir, false).map_err(|e| EngineError::ModelsMissing(e.to_string()))?;
     let p = Project::open(dir)?;
     let m = p.media(id)?.clone();
-    let wav16 = wav16_path(&p, id);
-    let made_here = !wav16.exists();
-    if made_here {
-        media::to_16k_wav(&p.media_path(&m), &wav16, settings.ffmpeg().as_deref(), &mut |_| true)?;
-    }
-    let audio = wav::read_wav(&wav16);
-    if made_here {
-        let _ = std::fs::remove_file(&wav16);
-    }
-    let audio = audio?;
+    let src = p.media_path(&m)?;
+    let audio = {
+        // Its own copy: the recording may be in the queue at the same time.
+        let wav16 = TempAudio(p.temp_dir().join(format!("{id}.speakers.16k.wav")));
+        media::to_16k_wav(&src, &wav16.0, settings.ffmpeg().as_deref(), &mut |_| true)?;
+        wav::read_wav(&wav16.0)?
+    };
     let threads = settings.threads();
     let vad = SileroVad::new(&model_dir, 0.2, 20.0)?;
     let speech = prism_transcribe_speech::VoiceDetector::detect(&vad, &audio.samples)?;
@@ -544,7 +583,8 @@ pub fn export_files(p: &Project, ids: &[String], format: ExportFormat, out: &Pat
         for id in ids {
             let m = p.media(id)?;
             let t = p.load_transcript(id)?.ok_or_else(|| EngineError::NoTranscript(m.fields.label.clone()))?;
-            loaded.push((m, t, p.media_path(m)));
+            // A recording that is not linked is packaged without its place, and not opened.
+            loaded.push((m, t, p.media_path(m).ok()));
         }
         let docs: Vec<Doc> = loaded.iter().map(|(m, t, path)| Doc { media: m, transcript: t, path: path.clone() }).collect();
         let bytes = match format {
@@ -598,23 +638,18 @@ fn peaks_path(p: &Project, id: &str) -> PathBuf {
     p.cache_dir().join(format!("{id}.peaks"))
 }
 
-/// The waveform for a recording, 50 (min, max) pairs a second. Cached in the project; made from the 16 kHz copy if
-/// it is still in `temp`, or by decoding the recording again.
+/// The waveform for a recording, 50 (min, max) pairs a second. Cached in the project at import, or made by decoding
+/// the recording again.
 pub fn peaks(dir: &Path, id: &str, settings: &Settings) -> Result<Vec<i8>> {
     let p = Project::open(dir)?;
+    let src = p.media_path(p.media(id)?);
     let cached = peaks_path(&p, id);
     if let Ok(b) = std::fs::read(&cached) {
         return Ok(b.into_iter().map(|x| x as i8).collect());
     }
-    let wav16 = wav16_path(&p, id);
-    let made_here = !wav16.exists();
-    if made_here {
-        media::to_16k_wav(&p.media_path(p.media(id)?), &wav16, settings.ffmpeg().as_deref(), &mut |_| true)?;
-    }
-    let pk = media::peaks_from_wav(&wav16, PEAKS_PER_SECOND)?;
-    if made_here {
-        let _ = std::fs::remove_file(&wav16);
-    }
+    let wav16 = TempAudio(p.temp_dir().join(format!("{id}.peaks.16k.wav")));
+    media::to_16k_wav(&src?, &wav16.0, settings.ffmpeg().as_deref(), &mut |_| true)?;
+    let pk = media::peaks_from_wav(&wav16.0, PEAKS_PER_SECOND)?;
     std::fs::create_dir_all(p.cache_dir())?;
     std::fs::write(&cached, pk.iter().map(|x| *x as u8).collect::<Vec<u8>>())?;
     Ok(pk)
@@ -629,14 +664,17 @@ pub fn peaks_per_second() -> u32 {
 pub fn playback_file(dir: &Path, id: &str, settings: &Settings) -> Result<(PathBuf, bool)> {
     let p = Project::open(dir)?;
     let m = p.media(id)?;
-    let original = p.media_path(m);
+    let original = p.media_path(m)?;
     if media::playable(&original) {
         return Ok((original, false));
     }
     let copy = p.cache_dir().join(format!("{id}.play.wav"));
     if !copy.exists() {
         std::fs::create_dir_all(p.cache_dir())?;
-        media::to_16k_wav(&original, &copy, settings.ffmpeg().as_deref(), &mut |_| true)?;
+        // Made under another name, so a copy cut short is never played.
+        let part = TempAudio(p.cache_dir().join(format!("{id}.play.part.wav")));
+        media::to_16k_wav(&original, &part.0, settings.ffmpeg().as_deref(), &mut |_| true)?;
+        std::fs::rename(&part.0, &copy)?;
     }
     Ok((copy, true))
 }

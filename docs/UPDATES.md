@@ -26,9 +26,11 @@ chosen for Prism Transcribe on 2026-11-18.
   (`update_state`, `update_check`, `update_install`). The address (`ENDPOINT`) and the public key (`PUBKEY`) are
   constants there; while `PUBKEY` is empty the updater is not set up. The check has a 20-second timeout; a failure is
   shown in words and changes nothing.
-- The update signature is a separate key from the code-signing certificate: the Azure signature tells Windows who made
+- The update signature is a separate key from the code-signing certificate: the code-signing service's signature tells Windows who made
   the setup; the update signature tells Prism Transcribe that this file is the maintainer's. It is made **after** the
-  code signature, over the exact bytes people download.
+  code signature, over the exact bytes people download, and it names the version and the setup's file: a program
+  installs a download only if both are the version that was announced, so an older signed setup cannot be passed off as
+  a newer one (programs up to 0.1.0-alpha.3 do not check the file name).
 - Tests (`cargo test -p prism-transcribe-app`), with a feed on this computer: a build with no key never connects;
   Offline and a running job are refused before any connection; a newer version is announced with its notes and an
   older one is not; a missing feed fails in words; a download passes only when it matches its signature (a changed

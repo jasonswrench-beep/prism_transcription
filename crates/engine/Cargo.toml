@@ -26,3 +26,7 @@ windows = { version = "0.62", features = ["Win32_Globalization", "Win32_System_C
 [dev-dependencies]
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+# The tests' own named pipe, to see whether a path was opened.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes"] }

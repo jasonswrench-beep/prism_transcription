@@ -36,11 +36,18 @@ export interface MediaFile extends ImportFields {
 
 export type MediaCheck = { state: 'unchanged' } | { state: 'changed'; sha256: string } | { state: 'missing' };
 
+/** Why a recording the project names is not opened. */
+export type NotLinked = 'network' | 'unconfirmed';
+
 export interface ProjectView {
   dir: string;
   name: string;
   files: MediaFile[];
   warnings: [string, MediaCheck][];
+  /** Recordings that are not opened: id, why, and the place the project names. */
+  not_linked: [string, NotLinked, string][];
+  /** The project had a password and no longer does; nothing is saved until the person says it may be. */
+  protection_removed: boolean;
   ffmpeg: string | null;
   /** Password protection is on, and whether this session has not unlocked it yet. */
   protected: boolean;
@@ -126,6 +133,8 @@ export interface EditorInfo {
   rewind_on_resume: number;
   /** Where the recording should be, when it is not there. */
   missing?: string | null;
+  /** Why the recording is not opened, when the project's link to it is not used. */
+  not_linked?: string | null;
 }
 
 export type Progress =
@@ -329,6 +338,9 @@ export const api = {
   importMedia: (paths: string[], fields: ImportFields, copy: boolean) => invoke<void>('media_import', { paths, fields, copy }),
   updateMedia: (id: string, fields: ImportFields) => invoke<ProjectView>('media_update', { id, fields }),
   removeMedia: (id: string) => invoke<ProjectView>('media_remove', { id }),
+  agreeMedia: (sources: string[]) => invoke<ProjectView>('media_agree', { sources }),
+  relinkMedia: (id: string, path: string) => invoke<ProjectView>('media_relink', { id, path }),
+  acceptUnprotected: () => invoke<ProjectView>('project_accept_unprotected'),
   transcribe: (id: string) => invoke<void>('transcribe', { id }),
   cancel: () => invoke<void>('cancel'),
   transcript: (id: string) => invoke<Transcript | null>('transcript', { id }),

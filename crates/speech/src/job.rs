@@ -57,17 +57,39 @@ struct Checkpoint {
     speakers: Option<Vec<SpeakerSpan>>,
 }
 
+/// Where a job keeps its checkpoint. It holds recognised words, so a password-protected project seals it.
+pub trait Store {
+    fn load(&self) -> Option<Vec<u8>>;
+    fn save(&self, data: &[u8]) -> Result<()>;
+    fn clear(&self);
+}
+
+/// A checkpoint in a plain file.
+impl Store for Path {
+    fn load(&self) -> Option<Vec<u8>> {
+        std::fs::read(self).ok()
+    }
+
+    fn save(&self, data: &[u8]) -> Result<()> {
+        let tmp = self.with_extension("saving");
+        std::fs::write(&tmp, data)?;
+        std::fs::rename(&tmp, self)?;
+        Ok(())
+    }
+
+    fn clear(&self) {
+        let _ = std::fs::remove_file(self);
+    }
+}
+
 impl Checkpoint {
-    fn load(path: &Path, key: &str) -> Option<Self> {
-        let c: Checkpoint = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    fn load(store: &(impl Store + ?Sized), key: &str) -> Option<Self> {
+        let c: Checkpoint = serde_json::from_slice(&store.load()?).ok()?;
         (c.version == CHECKPOINT_VERSION && c.key == key && c.words.len() == c.chunks.len()).then_some(c)
     }
 
-    fn save(&self, path: &Path) -> Result<()> {
-        let tmp = path.with_extension("saving");
-        std::fs::write(&tmp, serde_json::to_vec(self).map_err(|e| SpeechError::Io(std::io::Error::other(e)))?)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+    fn save(&self, store: &(impl Store + ?Sized)) -> Result<()> {
+        store.save(&serde_json::to_vec(self).map_err(|e| SpeechError::Io(std::io::Error::other(e)))?)
     }
 }
 
@@ -87,7 +109,7 @@ pub fn run(
     asr: &dyn SpeechRecognizer,
     labeller: &dyn SpeakerLabeler,
     opts: &JobOptions,
-    checkpoint: &Path,
+    checkpoint: &(impl Store + ?Sized),
     key: &str,
     progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<JobOutput> {
@@ -158,7 +180,7 @@ pub fn run(
     }
     let labels = if speaker_spans.is_empty() { vec![0; words.len()] } else { pipeline::speakers_for_words(&words, &speaker_spans) };
     let turns = pipeline::turns(words, &labels);
-    let _ = std::fs::remove_file(checkpoint);
+    checkpoint.clear();
     progress(Progress::Finished);
     Ok(JobOutput { speech: cp.speech, speaker_spans, turns, resumed_chunks: resumed })
 }
@@ -233,13 +255,13 @@ mod tests {
         let asr = CountingAsr(&calls);
 
         // Cancel when the third chunk is about to start.
-        let r = run(&samples, &BlockVad, &asr, &TwoHalves, &opts, &cp, "key-1", &mut |p| !matches!(p, Progress::Recognize { done: 2, .. }));
+        let r = run(&samples, &BlockVad, &asr, &TwoHalves, &opts, cp.as_path(), "key-1", &mut |p| !matches!(p, Progress::Recognize { done: 2, .. }));
         assert!(matches!(r, Err(SpeechError::Cancelled)));
         assert!(cp.exists(), "the checkpoint stays after a cancel");
         let first = calls.get();
 
         // The next run carries on: it does not hear the first two chunks again.
-        let out = run(&samples, &BlockVad, &asr, &TwoHalves, &opts, &cp, "key-1", &mut |_| true).unwrap();
+        let out = run(&samples, &BlockVad, &asr, &TwoHalves, &opts, cp.as_path(), "key-1", &mut |_| true).unwrap();
         assert_eq!(out.resumed_chunks, 2);
         let total_chunks = out.speech.len().div_ceil(5);
         assert!(calls.get() - first <= total_chunks - 2 + 1, "only the remaining chunks were recognized");
@@ -257,8 +279,8 @@ mod tests {
         let opts = JobOptions { chunk_seconds: 5.0, ..Default::default() };
         let calls = Cell::new(0);
         let asr = CountingAsr(&calls);
-        let _ = run(&samples, &BlockVad, &asr, &TwoHalves, &opts, &cp, "a", &mut |p| !matches!(p, Progress::Recognize { done: 1, .. }));
-        let out = run(&samples, &BlockVad, &asr, &TwoHalves, &opts, &cp, "b", &mut |_| true).unwrap();
+        let _ = run(&samples, &BlockVad, &asr, &TwoHalves, &opts, cp.as_path(), "a", &mut |p| !matches!(p, Progress::Recognize { done: 1, .. }));
+        let out = run(&samples, &BlockVad, &asr, &TwoHalves, &opts, cp.as_path(), "b", &mut |_| true).unwrap();
         assert_eq!(out.resumed_chunks, 0);
     }
 
@@ -284,7 +306,7 @@ mod tests {
         let samples = vec![0.1f32; 16_000 * 40];
         let opts = JobOptions { chunk_seconds: 5.0, batch: 4, drop_outside_speech: true, label_speakers: false, ..Default::default() };
         let calls = Cell::new(0);
-        let out = run(&samples, &BlockVad, &BatchAsr(&calls), &NoSpeakers, &opts, &cp, "k", &mut |_| true).unwrap();
+        let out = run(&samples, &BlockVad, &BatchAsr(&calls), &NoSpeakers, &opts, cp.as_path(), "k", &mut |_| true).unwrap();
         let chunks = out.speech.len().div_ceil(5);
         assert_eq!(calls.get(), chunks.div_ceil(4), "{chunks} chunks in batches of 4");
         let words: Vec<&Word> = out.turns.iter().flat_map(|t| &t.words).collect();

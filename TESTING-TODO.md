@@ -3,6 +3,20 @@
 Things the build sessions could not check themselves. Newest phase first. When one is done, delete it and note the
 result in the matching results file.
 
+## Security fixes after alpha 3 (2026-11-24)
+
+Checked by tests (`crates/engine/tests/shared_projects.rs`) and in the built window. These need a person:
+
+- [ ] **Open a project made with an earlier alpha.** The recordings list asks once whether to use its recordings; "Use
+      these recordings" links them, and it does not ask again.
+- [ ] **A recording on a mapped network drive** (Z:, say): Import links it with its drive letter and it plays. From a
+      `\\server\share` address without a letter, Import says to copy it in, and Copy media into project works.
+- [ ] **Uninstall** with "Delete the application data" ticked: `%APPDATA%\Prism Transcribe` is gone, and projects, key
+      files and the shared speech models are still there. Unticked, and on an update, it stays. (The hook was only tried
+      on its own, in a scratch folder.)
+- [ ] **The next release build:** set `SHERPA_ONNX_ARCHIVE_DIR` to a folder holding the checked archive (docs/MODELS.md);
+      the build stops without it.
+
 ## Fixes from the alpha 2 manual (2026-11-22)
 
 The manual written on alpha 2 found 21 faults; they are fixed in the source and checked by tests and by driving the
@@ -52,7 +66,7 @@ linked and found, and 8 cases each holding its speaker's turns. The XLSX opened 
   allowed: it should not sleep until the queue ends, and sleep normally afterwards.
 - [ ] **Captions in a player.** Load the .srt and .vtt beside the recording in VLC or a browser `<track>`: lines no
   longer than 42 characters, two lines at most, in time, speaker names where chosen.
-- [ ] **The table in Excel.** Open the .xlsx in Excel: the header frozen, start and end shown as times, the text
+- [ ] **The table in a spreadsheet program.** Open the .xlsx in one: the header frozen, start and end shown as times, the text
   wrapped, the filter working. Open the .csv too, checking that accented letters come through.
 - [ ] **Screen reader (NVDA) on the queue and the export dialog:** the queue's list, its move, hold and remove
   buttons, drag and drop by keyboard, and the format choices. The spec's NVDA pass over the whole app belongs here.
@@ -183,7 +197,7 @@ Build the app first (README, "Building"); it is `target\release\prism-transcribe
 - [ ] **Run bench.exe on a laptop with no graphics card** (the spec's 4-core laptop target: a 60-minute file in
   under 20 minutes, speakers included). Copy `target\release\bench.exe` and the light pack folder
   (`%LOCALAPPDATA%\OpenStage\shared-models\speech\`: the files listed in docs/MODELS.md, about 0.7 GB) to the laptop,
-  into the same place, plus `D:\Prism-Transcribe-Bench\interview-60.wav` and its `.truth.json`, then run:
+  into the same place, plus the benchmark's `interview-60.wav` (docs/PHASE0-RESULTS.md) and its `.truth.json`, then run:
   `bench.exe interview-60.wav --truth interview-60.truth.json --speakers 2 --verify --json laptop.json`.
   Send back `laptop.json`. The build machine's 4-thread run is only a stand-in: its cores are much faster.
 - [ ] **A real recording.** Every phase 0 figure comes from computer voices reading a script. Run bench.exe on one

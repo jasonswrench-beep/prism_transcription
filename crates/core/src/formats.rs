@@ -8,8 +8,9 @@
 //! first cue; WebVTT marks every cue with a voice tag, `<v Name>`.
 //!
 //! **The table** has one row per turn: file, speaker, role, start, end, the start and end in seconds, and the text,
-//! ready for PrismStatistics or a spreadsheet. CSV is UTF-8 with a byte-order mark, so Excel reads accents rightly;
-//! XLSX is written by hand (the parts Excel needs), with times as real time values.
+//! ready for PrismStatistics or a spreadsheet. CSV is UTF-8 with a byte-order mark, so spreadsheets read accents rightly;
+//! XLSX is written by hand (the parts spreadsheet programs need), with times as real time values. In CSV, a cell that a
+//! spreadsheet could take for a formula (one starting with =, +, -, @, a tab or a line break) gets an apostrophe before it.
 
 use crate::model::{Role, Transcript, Turn, Word};
 use std::io::Write;
@@ -218,6 +219,14 @@ pub fn rows(label: &str, t: &Transcript, clean: bool) -> Vec<Row> {
 pub const TABLE_HEADER: [&str; 8] = ["file", "speaker", "role", "start", "end", "start_seconds", "end_seconds", "text"];
 
 fn csv_field(s: &str) -> String {
+    // A spreadsheet runs such a cell as a formula, and the words may be anyone's.
+    let safe;
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        safe = format!("'{s}");
+        &safe
+    } else {
+        s
+    };
     if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
@@ -265,7 +274,7 @@ fn col(i: usize) -> char {
     (b'A' + i as u8) as char
 }
 
-/// The table as an Excel workbook: one sheet, a bold frozen header row, times as time values ([h]:mm:ss.000).
+/// The table as a spreadsheet (.xlsx): one sheet, a bold frozen header row, times as time values ([h]:mm:ss.000).
 pub fn to_xlsx(rows: &[Row], title: &str) -> std::io::Result<Vec<u8>> {
     let mut sheet = String::new();
     sheet.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="1" width="16" customWidth="1"/><col min="2" max="2" width="18" customWidth="1"/><col min="3" max="3" width="12" customWidth="1"/><col min="4" max="5" width="13" customWidth="1"/><col min="6" max="7" width="13" customWidth="1"/><col min="8" max="8" width="90" customWidth="1"/></cols><sheetData>"#);
@@ -376,6 +385,22 @@ mod tests {
         t.turns[0].words[2].end = 4.3;
         let c = cues(&t, &CaptionOptions::default(), |_| 0);
         assert_eq!(c.iter().map(|x| x.lines.join(" ")).collect::<Vec<_>>(), ["Well I", "think"]);
+    }
+
+    #[test]
+    fn a_csv_cell_is_never_a_formula() {
+        for (cell, written) in [
+            ("=HYPERLINK(1)", "'=HYPERLINK(1)"),
+            ("+1", "'+1"),
+            ("- well, no", "\"'- well, no\""),
+            ("@SUM(A1)", "'@SUM(A1)"),
+            ("\t=1", "'\t=1"),
+            ("\r=1", "\"'\r=1\""),
+            ("a = b", "a = b"),
+            ("", ""),
+        ] {
+            assert_eq!(csv_field(cell), written);
+        }
     }
 
     #[test]

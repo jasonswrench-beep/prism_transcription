@@ -86,12 +86,21 @@ pub fn new_lock(password: &str) -> Result<(Lock, Key), CryptError> {
     new_lock_with(password, 64 * 1024, 3)
 }
 
+/// The Argon2 settings a project file may ask for: it can come from someone else, and large ones would take all the
+/// computer's memory or run for hours. New passwords use 64 MiB and 3 passes.
+const MEMORY_KIB: std::ops::RangeInclusive<u32> = 19 * 1024..=256 * 1024;
+const PASSES: std::ops::RangeInclusive<u32> = 1..=10;
+const LANES: std::ops::RangeInclusive<u32> = 1..=4;
+
 /// The key for a project's password, or [`CryptError::WrongPassword`].
 pub fn open_lock(lock: &Lock, password: &str) -> Result<Key, CryptError> {
     if lock.kdf != "argon2id" {
         return Err(CryptError::Kdf(format!("unknown method {}", lock.kdf)));
     }
-    let salt = unhex(&lock.salt).ok_or(CryptError::Damaged)?;
+    if !MEMORY_KIB.contains(&lock.memory_kib) || !PASSES.contains(&lock.passes) || !LANES.contains(&lock.lanes) {
+        return Err(CryptError::Kdf("the project file asks for settings Prism Transcribe does not use".into()));
+    }
+    let salt = unhex(&lock.salt).filter(|s| (8..=64).contains(&s.len())).ok_or(CryptError::Damaged)?;
     let key = derive(password, &salt, lock.memory_kib, lock.passes, lock.lanes)?;
     let check = unhex(&lock.check).ok_or(CryptError::Damaged)?;
     match unseal(&key, &check) {
@@ -157,7 +166,7 @@ mod tests {
 
     #[test]
     fn seal_and_unseal_with_the_right_password_only() {
-        let (lock, key) = new_lock_with("correct horse", 256, 1).unwrap();
+        let (lock, key) = new_lock_with("correct horse", 19 * 1024, 1).unwrap();
         let sealed = seal(&key, b"Maria said hello");
         assert!(is_sealed(&sealed));
         assert!(!sealed.windows(5).any(|w| w == b"Maria"), "nothing readable is left");
@@ -170,6 +179,19 @@ mod tests {
         let n = bad.len();
         bad[n - 1] ^= 1;
         assert!(matches!(unseal(&key, &bad), Err(CryptError::Damaged)));
+    }
+
+    #[test]
+    fn settings_outside_the_range_are_refused_before_any_work() {
+        let (good, _) = new_lock_with("pw", 19 * 1024, 1).unwrap();
+        for change in [|l: &mut Lock| l.memory_kib = 4 * 1024 * 1024, |l: &mut Lock| l.memory_kib = 8, |l: &mut Lock| l.passes = 11, |l: &mut Lock| l.passes = 0, |l: &mut Lock| l.lanes = 5] {
+            let mut l = good.clone();
+            change(&mut l);
+            let t = std::time::Instant::now();
+            assert!(matches!(open_lock(&l, "pw"), Err(CryptError::Kdf(_))), "{l:?}");
+            assert!(t.elapsed().as_millis() < 10, "nothing is derived");
+        }
+        assert!(open_lock(&good, "pw").is_ok());
     }
 
     #[test]

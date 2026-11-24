@@ -1,7 +1,7 @@
 # Releasing Prism Transcribe through Prism Hub
 
 The first release is 0.1.0-alpha.1. With a pre-release suffix it is shown in Prism Hub as a preview; a plain version
-(0.1.0) is shown as stable. Everything below that leaves this repository waits for Jason's go-ahead.
+(0.1.0) is shown as stable. Everything below that leaves this repository waits for the maintainer's go-ahead.
 
 **Done for 0.1.0-alpha.1 (2026-11-17):** licences accepted, commit `2e10a80` tagged and built signed, the repository
 made public, and the release published as a pre-release:
@@ -29,10 +29,11 @@ bytes, SHA-256 `72b7d82966677353ff8057c03ab129d953250d972ddcdb8fe9a7e484c5ef910e
    non-permissive licence stops the build until it is decided.
 2. **Commit and tag.** Commit everything, then tag that commit `v0.1.0-alpha.1` (the version in Cargo.toml,
    tauri.conf.json and app/ui/package.json). A pushed tag never moves; a rebuilt release takes a new version.
-3. **Build.** `app\BUILD-INSTALLER.ps1 -Sign -Whisper <whisper-cli folder>` on Jason's computer, after `az login`
-   and with `OPENSTAGE_SIGN_TOOLS` and the `OPENSTAGE_SIGN_*` settings set (the suite's signing scripts; the same
-   Azure Artifact Signing account as PrismQDA). It refuses an untagged or dirty tree, a tag that does not match the
-   version, and an unaccepted licence. The result is `target\release\bundle\nsis\Prism Transcribe_<version>_x64-
+3. **Build.** `app\BUILD-INSTALLER.ps1 -Sign -Whisper <whisper-cli folder>` on the maintainer's computer, after signing
+   in to the code-signing service, and with `OPENSTAGE_SIGN_TOOLS` and the `OPENSTAGE_SIGN_*` settings set (the suite's
+   signing scripts; the same code-signing account as PrismQDA). `SHERPA_ONNX_ARCHIVE_DIR` names the folder that holds
+   the native speech library's archive, whose SHA-256 is checked (docs/MODELS.md). It refuses an untagged or dirty
+   tree, a tag that does not match the version, and an unaccepted licence. The result is `target\release\bundle\nsis\Prism Transcribe_<version>_x64-
    setup.exe` with its `.sha256.txt` and `.source.txt`, and the files to upload in `target\release-assets\`:
    the same setup named `Prism-Transcribe_<version>_x64-setup.exe` (GitHub turns spaces in asset names into dots)
    with its `.sha256.txt`. `-Whisper` puts whisper.cpp's whisper-cli (built by
@@ -88,10 +89,10 @@ bytes, SHA-256 `72b7d82966677353ff8057c03ab129d953250d972ddcdb8fe9a7e484c5ef910e
 
 ## Updates (from the next release)
 
-8. **The update key, once:** `tools\make-update-key.ps1` (it asks Jason for a password and puts the public half in
+8. **The update key, once:** `tools\make-update-key.ps1` (it asks the maintainer for a password and puts the public half in
    `app\src-tauri\src\updates.rs`; commit that). Back up the key folder and the password. **Done 2026-11-18:** minisign
    key `4DB2DDFC6F5A6279`, its public half in `updates.rs`; the private key is in `PrismTranscribe-update-key` in
-   Jason's profile folder, outside the repository. Programs built from this commit on accept only updates it signed.
+   the maintainer's profile folder, outside the repository. Programs built from this commit on accept only updates it signed.
 9. **Each release:** build with `-Updates -NotesFile <notes.txt>` as well, publish the release, then upload
    `target\release-assets\latest.json` to the `update-feed` release (a pre-release made once, titled "Update feed: not a
    download"). The steps are in [UPDATES.md](UPDATES.md). 0.1.0-alpha.1 has no key built in, so its Check for updates

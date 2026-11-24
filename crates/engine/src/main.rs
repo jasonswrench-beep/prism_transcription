@@ -11,6 +11,7 @@
 //!                        [--timestamps turn|none|<seconds>] [--line-numbers] [--clean] [--speaker-names] (captions)
 //!                        [--deidentified]   (refused unless no name from the key file's list is left)
 //!                        Several ids (or "all") go into one table, .prismtx or .qdpx.
+//!   prism-transcribe-cli links <project> [agree]   recordings the project names that are not used until agreed to
 //!   prism-transcribe-cli check <project>   the final check (T6): names from the list left in each file
 //!   prism-transcribe-cli statement <project> <out.docx|out.txt>   the data handling statement
 //!   A password-protected project asks for its password on standard input.
@@ -110,6 +111,7 @@ fn export_opts(a: &Args) -> ExportOptions {
 
 fn main() {
     let a = parse();
+    prism_transcribe_core::local::use_file(&engine::projects_file());
     let mut settings = Settings::load();
     if let Some(d) = a.opts.get("dir") {
         settings.model_dir = Some(PathBuf::from(d));
@@ -199,6 +201,17 @@ fn main() {
             };
             engine::export_files(&p, &ids, fmt, out.as_ref(), &export_opts(&a), deid).unwrap_or_else(|e| die(e));
             println!("Wrote {out}{}", if deid { " (checked: no name from the list)" } else { "" });
+        }
+        Some("links") => {
+            let p = Project::open(a.pos.get(1).unwrap_or_else(|| usage()).as_ref()).unwrap_or_else(|e| die(e));
+            match a.pos.get(2).map(String::as_str) {
+                None => {}
+                Some("agree") => p.agree_links(&p.not_linked().into_iter().map(|(_, _, source)| source).collect::<Vec<_>>()),
+                Some(_) => usage(),
+            }
+            for (id, why, source) in p.not_linked() {
+                println!("{id}\t{source}\t{why}");
+            }
         }
         Some("check") => {
             let proj = a.pos.get(1).unwrap_or_else(|| usage());

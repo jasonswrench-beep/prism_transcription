@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from 'react-aria-components';
 import type { EditorInfo, Turn } from '../api';
-import { hms } from '../format';
+import { hms, sentence } from '../format';
 
 export interface PlayerState {
   time: number;
@@ -132,7 +132,11 @@ export function MediaPane(props: {
         aria-label={info.has_video ? 'Video of the recording' : undefined}
         onError={() => setPlayError(true)}
       />
-      {info.missing ? (
+      {info.not_linked ? (
+        <p className="warning" role="alert">
+          {sentence(info.not_linked)} It cannot be played until then. The words can still be edited and exported.
+        </p>
+      ) : info.missing ? (
         <p className="warning" role="alert">
           The recording is not where it was imported from (<span className="path">{info.missing}</span>), so it cannot be played. Put it back there and open
           the transcript again. The words can still be edited and exported.

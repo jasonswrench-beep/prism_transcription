@@ -14,7 +14,7 @@ use prism_transcribe_core::edit::{self, FindOptions};
 use prism_transcribe_core::speakers;
 use prism_transcribe_core::export::ExportOptions;
 use prism_transcribe_core::model::{Speaker, Transcript, Turn};
-use prism_transcribe_core::project::{ImportFields, MediaCheck, MediaFile, Project};
+use prism_transcribe_core::project::{ImportFields, MediaCheck, MediaFile, NotLinked, Project};
 use prism_transcribe_core::queue::{Queue, QueueState};
 use prism_transcribe_engine::{self as engine, ExportFormat, Progress, Settings};
 use prism_transcribe_speech::{install, models};
@@ -46,6 +46,10 @@ struct ProjectView {
     files: Vec<MediaFile>,
     /// Recordings that changed or went missing since import (T1).
     warnings: Vec<(String, MediaCheck)>,
+    /// Recordings that are not opened: (id, why, the place the project names).
+    not_linked: Vec<(String, NotLinked, String)>,
+    /// The project had a password and no longer does; nothing is saved until the person says it may be.
+    protection_removed: bool,
     ffmpeg: Option<String>,
     /// Password protection: on, and whether this session has unlocked it.
     protected: bool,
@@ -55,12 +59,14 @@ struct ProjectView {
 
 fn view(dir: &std::path::Path, check: bool) -> Res<ProjectView> {
     let p = Project::open(dir).map_err(err)?;
-    let warnings = if check { p.check_media().into_iter().filter(|(_, c)| *c != MediaCheck::Unchanged).collect() } else { Vec::new() };
+    let warnings = if check { p.check_media().into_iter().filter(|(_, c)| !matches!(c, MediaCheck::Unchanged | MediaCheck::NotLinked { .. })).collect() } else { Vec::new() };
     Ok(ProjectView {
         dir: p.dir.display().to_string(),
         name: p.file.name.clone(),
         files: p.file.files.clone(),
         warnings,
+        not_linked: p.not_linked(),
+        protection_removed: p.protection_removed(),
         ffmpeg: Settings::load().ffmpeg().map(|f| f.display().to_string()),
         protected: p.is_protected(),
         locked: !p.is_unlocked(),
@@ -158,6 +164,33 @@ fn media_remove(state: State<AppState>, id: String) -> Res<ProjectView> {
         return Err("This recording is being transcribed; cancel that first.".into());
     }
     Project::remove_media(&dir, &id).map_err(err)?;
+    view(&dir, false)
+}
+
+/// The person agrees that the project may use recordings at these places on this computer.
+#[tauri::command]
+fn media_agree(state: State<AppState>, sources: Vec<String>) -> Res<ProjectView> {
+    let dir = current(&state)?;
+    Project::open(&dir).map_err(err)?.agree_links(&sources);
+    view(&dir, true)
+}
+
+/// Link a recording to the file the person chose.
+#[tauri::command]
+fn media_relink(state: State<AppState>, id: String, path: String) -> Res<ProjectView> {
+    let dir = current(&state)?;
+    if state.busy.lock().unwrap().as_ref().is_some_and(|(running, _)| *running == id) {
+        return Err("This recording is being transcribed; cancel that first.".into());
+    }
+    Project::relink(&dir, &id, path.as_ref()).map_err(err)?;
+    view(&dir, true)
+}
+
+/// The person says the project may go on without the password it had.
+#[tauri::command]
+fn project_accept_unprotected(state: State<AppState>) -> Res<ProjectView> {
+    let dir = current(&state)?;
+    Project::open(&dir).map_err(err)?.accept_unprotected();
     view(&dir, false)
 }
 
@@ -377,17 +410,24 @@ struct EditorInfo {
     rewind_on_resume: f64,
     /// Where the recording should be, when it is not there: the transcript opens, and the editor says so.
     missing: Option<String>,
+    /// Why the recording is not opened, when the project's link to it is not used.
+    not_linked: Option<String>,
 }
 
 #[tauri::command]
 fn editor_info(state: State<AppState>, id: String) -> Res<EditorInfo> {
     let dir = current(&state)?;
     let settings = Settings::load();
-    let (path, copy) = engine::playback_file(&dir, &id, &settings).map_err(err)?;
     let p = Project::open(&dir).map_err(err)?;
     let m = p.media(&id).map_err(err)?;
     let original = p.media_path(m);
-    let missing = (!original.is_file()).then(|| original.display().to_string().trim_start_matches(r"\\?\").to_string());
+    let not_linked = original.as_ref().err().map(|e| e.to_string());
+    let missing = original.as_ref().ok().filter(|o| !o.is_file()).map(|o| o.display().to_string().trim_start_matches(r"\\?\").to_string());
+    // With no recording to play, the transcript still opens, and the editor says why there is no sound.
+    let (path, copy) = match (&not_linked, &missing) {
+        (None, None) => engine::playback_file(&dir, &id, &settings).map_err(err)?,
+        _ => (PathBuf::new(), false),
+    };
     // A version number in the address, so a different project's F001 is never served from the player's cache.
     let stamp = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
     Ok(EditorInfo {
@@ -400,6 +440,7 @@ fn editor_info(state: State<AppState>, id: String) -> Res<EditorInfo> {
         hotkeys: settings.effective_hotkeys(),
         rewind_on_resume: settings.rewind(),
         missing,
+        not_linked,
     })
 }
 
@@ -935,6 +976,7 @@ fn statement_text(state: State<AppState>) -> Res<String> {
 }
 
 fn main() {
+    prism_transcribe_core::local::use_file(&engine::projects_file());
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -949,7 +991,7 @@ fn main() {
                 let range = request.headers().get("range").and_then(|v| v.to_str().ok());
                 Some(media_protocol::serve(&path, range))
             })()
-            .unwrap_or(media_protocol::Reply { status: 404, headers: vec![("Access-Control-Allow-Origin", "*".into())], body: Vec::new() });
+            .unwrap_or_else(media_protocol::not_found);
             let mut b = tauri::http::Response::builder().status(reply.status);
             for (k, v) in reply.headers {
                 b = b.header(k, v);
@@ -964,6 +1006,9 @@ fn main() {
             media_import,
             media_update,
             media_remove,
+            media_agree,
+            media_relink,
+            project_accept_unprotected,
             transcribe,
             cancel,
             transcript,

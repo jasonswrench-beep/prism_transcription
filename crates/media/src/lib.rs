@@ -234,17 +234,21 @@ fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
     cmd
 }
 
+/// Before each `-i`: FFmpeg may read files on this computer and nothing else. Some formats are lists of other places,
+/// and a crafted recording could otherwise make it connect somewhere.
+const ONLY_FILES: [&str; 2] = ["-protocol_whitelist", "file"];
+
 /// Convert with FFmpeg as a separate program.
 pub fn decode_ffmpeg(ffmpeg: &Path, input: &Path, output: &Path) -> Result<MediaInfo> {
     // What is in the file: FFmpeg prints the streams on its error channel when asked for no output.
-    let probe = no_window(std::process::Command::new(ffmpeg).args(["-hide_banner", "-nostdin", "-i"]).arg(input)).output()?;
+    let probe = no_window(std::process::Command::new(ffmpeg).args(["-hide_banner", "-nostdin"]).args(ONLY_FILES).arg("-i").arg(input)).output()?;
     let info = String::from_utf8_lossy(&probe.stderr).to_string();
     let has_video = info.lines().any(|l| l.contains("Stream #") && l.contains("Video:") && !l.contains("attached pic"));
     let audio_tracks = info.lines().filter(|l| l.contains("Stream #") && l.contains("Audio:")).count();
     if audio_tracks == 0 {
         return Err(if info.contains("Invalid data") || info.contains("No such file") { MediaError::Ffmpeg(info.lines().last().unwrap_or("").to_string()) } else { MediaError::NoAudio });
     }
-    let out = no_window(std::process::Command::new(ffmpeg).args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i"]).arg(input).args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav"]).arg(output)).output()?;
+    let out = no_window(std::process::Command::new(ffmpeg).args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"]).args(ONLY_FILES).arg("-i").arg(input).args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav"]).arg(output)).output()?;
     if !out.status.success() {
         return Err(MediaError::Ffmpeg(String::from_utf8_lossy(&out.stderr).trim().to_string()));
     }
@@ -435,7 +439,7 @@ fn ffmpeg_channels(line: &str) -> usize {
 }
 
 fn split_ffmpeg(ffmpeg: &Path, input: &Path, split: Split, output: &dyn Fn(usize) -> PathBuf) -> Result<Vec<PathBuf>> {
-    let probe = no_window(std::process::Command::new(ffmpeg).args(["-hide_banner", "-nostdin", "-i"]).arg(input)).output()?;
+    let probe = no_window(std::process::Command::new(ffmpeg).args(["-hide_banner", "-nostdin"]).args(ONLY_FILES).arg("-i").arg(input)).output()?;
     let info = String::from_utf8_lossy(&probe.stderr).to_string();
     let audio: Vec<&str> = info.lines().filter(|l| l.contains("Stream #") && l.contains("Audio:")).collect();
     if audio.is_empty() {
@@ -449,7 +453,7 @@ fn split_ffmpeg(ffmpeg: &Path, input: &Path, split: Split, output: &dyn Fn(usize
     for k in 0..n {
         let p = output(k);
         let mut cmd = std::process::Command::new(ffmpeg);
-        cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i"]).arg(input).arg("-vn");
+        cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"]).args(ONLY_FILES).arg("-i").arg(input).arg("-vn");
         match split {
             Split::Tracks => cmd.args(["-map", &format!("0:a:{k}"), "-ac", "1"]),
             Split::Channels => cmd.args(["-map", "0:a:0", "-af", &format!("pan=mono|c0=c{k}")]),
@@ -583,6 +587,34 @@ mod tests {
         tone(&m, 16_000, 1, 1.0);
         assert!(matches!(split_16k(&m, Split::Channels, &out, None, &mut |_| true), Err(MediaError::NotSplittable(_))));
         assert!(matches!(split_16k(&m, Split::Tracks, &out, None, &mut |_| true), Err(MediaError::NotSplittable(_))));
+    }
+
+    #[test]
+    fn ffmpeg_reads_files_and_makes_no_connection() {
+        let Some(ffmpeg) = find_ffmpeg() else {
+            eprintln!("FFmpeg not found: skipped");
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let (i, o) = (d.path().join("in.wav"), d.path().join("out.wav"));
+        tone(&i, 48_000, 2, 1.0);
+        assert!((decode_ffmpeg(&ffmpeg, &i, &o).unwrap().duration - 1.0).abs() < 0.01);
+        assert_eq!(split_ffmpeg(&ffmpeg, &i, Split::Channels, &|k| d.path().join(format!("{k}.wav"))).unwrap().len(), 2);
+
+        // Files that are lists of other places.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/a.wav", l.local_addr().unwrap());
+        for (name, text) in [
+            ("list.m3u8", format!("#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\n{url}\n#EXT-X-ENDLIST\n")),
+            ("list.ffconcat", format!("ffconcat version 1.0\nfile '{url}'\n")),
+            ("list.mpd", format!("<?xml version=\"1.0\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" mediaPresentationDuration=\"PT5S\"><Period><AdaptationSet mimeType=\"audio/mp4\"><Representation id=\"1\" bandwidth=\"1\"><BaseURL>{url}</BaseURL></Representation></AdaptationSet></Period></MPD>")),
+        ] {
+            let f = d.path().join(name);
+            std::fs::write(&f, text).unwrap();
+            assert!(decode_ffmpeg(&ffmpeg, &f, &o).is_err(), "{name}");
+            assert!(l.accept().is_err(), "{name} made FFmpeg connect");
+        }
     }
 
     #[test]

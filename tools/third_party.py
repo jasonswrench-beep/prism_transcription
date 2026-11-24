@@ -27,7 +27,7 @@ PERMISSIVE = {
     "bzip2-1.0.6", "CDLA-Permissive-2.0",
 }
 OWN = re.compile(r"^prism-transcribe")
-# Accepted by name for Prism Transcribe (Jason, 2026-11-17), as for Prism Survey (its docs/DECISIONS.md 55): MPL-2.0
+# Accepted by name for Prism Transcribe (the maintainer, 2026-11-17), as for Prism Survey (its docs/DECISIONS.md 55): MPL-2.0
 # crates used unchanged, which asks only that changes to those files be shared. The five Tauri's window needs, and
 # symphonia, the audio decoder (crates/media).
 WINDOW_MPL = ["cssparser", "cssparser-macros", "dtoa-short", "selectors", "option-ext"]

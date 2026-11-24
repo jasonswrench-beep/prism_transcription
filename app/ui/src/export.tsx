@@ -1,4 +1,4 @@
-// Export (T7): Word, plain text, captions (SubRip, WebVTT), the table (CSV, Excel), the PrismQDA package (.prismtx)
+// Export (T7): Word, plain text, captions (SubRip, WebVTT), the table (CSV, .xlsx), the PrismQDA package (.prismtx)
 // and a REFI-QDA project (.qdpx). The table and the two packages can hold every transcribed recording at once. Every
 // export can be clean or verbatim, de-identified or not; one not yet de-identified shows a warning naming the files.
 import { useEffect, useState } from 'react';
@@ -15,7 +15,7 @@ const KINDS: { kind: ExportKind; label: string; filter: string; many: boolean }[
   { kind: 'srt', label: 'Captions, SubRip (.srt)', filter: 'SubRip captions', many: false },
   { kind: 'vtt', label: 'Captions, WebVTT (.vtt)', filter: 'WebVTT captions', many: false },
   { kind: 'csv', label: 'Table, CSV (.csv): one row per turn', filter: 'CSV table', many: true },
-  { kind: 'xlsx', label: 'Table, Excel (.xlsx): one row per turn', filter: 'Excel workbook', many: true },
+  { kind: 'xlsx', label: 'Table, spreadsheet (.xlsx): one row per turn', filter: 'Spreadsheet', many: true },
   { kind: 'prismtx', label: 'PrismQDA package (.prismtx)', filter: 'Prism transcript package', many: true },
   { kind: 'qdpx', label: 'REFI-QDA project (.qdpx): opens in PrismQDA today, and other QDA programs', filter: 'REFI-QDA project', many: true },
 ];

@@ -23,6 +23,10 @@
 # its DLLs are signed before they go in. check_signatures.py then checks the setup and every program inside it before
 # the SHA-256 is written, so the hash is the signed file's. The build stops if anything is unsigned or untimestamped.
 #
+# The native speech library comes from SHERPA_ONNX_ARCHIVE_DIR, a folder holding the archive named below, whose SHA-256
+# is checked first (docs\MODELS.md). The unpacked copy from earlier builds is thrown away, so what is linked is always
+# what was checked, and the build never fetches it.
+#
 # -Updates makes the setup something the program's Check for updates button accepts (docs\UPDATES.md): after the code
 # signature, it is signed with the update key (TAURI_SIGNING_PRIVATE_KEY_PATH names the key tools\make-update-key.ps1
 # made, TAURI_SIGNING_PRIVATE_KEY_PASSWORD its password), and target\release-assets\latest.json is written, with
@@ -62,6 +66,24 @@ Push-Location $root
 $changed = git status --porcelain THIRD-PARTY.md
 Pop-Location
 if ($changed) { throw 'THIRD-PARTY.md changed: commit it, tag again, and build again' }
+
+# The native speech library: only the checked archive, unpacked afresh.
+$archive = 'sherpa-onnx-v2.0.1-win-x64-static-MT-Release-lib.tar.bz2'
+$archiveHash = '23e7b986b197eda0bbc47ff3d7d5c87afd6ef2b9077214ba26b0f1ec52ef0e66'
+if ($env:SHERPA_ONNX_LIB_DIR) { throw 'SHERPA_ONNX_LIB_DIR is set: it would replace the checked speech library. Clear it and build again' }
+if (-not $env:SHERPA_ONNX_ARCHIVE_DIR) { throw "SHERPA_ONNX_ARCHIVE_DIR must name the folder that holds $archive (docs\MODELS.md)" }
+$archiveFile = Join-Path $env:SHERPA_ONNX_ARCHIVE_DIR $archive
+if (-not (Test-Path $archiveFile)) { throw "$archiveFile is not there" }
+if ((Get-FileHash $archiveFile -Algorithm SHA256).Hash.ToLower() -ne $archiveHash) { throw "$archiveFile is not the file docs\MODELS.md names (its SHA-256 differs)" }
+$unpacked = Join-Path $root 'target\sherpa-onnx-prebuilt'
+$archiveFull = (Resolve-Path $archiveFile).Path
+if ($archiveFull.StartsWith($unpacked, [StringComparison]::OrdinalIgnoreCase)) { throw "SHERPA_ONNX_ARCHIVE_DIR must not be $unpacked, which is emptied" }
+if (Test-Path $unpacked) { Remove-Item -Recurse -Force $unpacked }
+Push-Location $root
+cargo clean --release -p sherpa-onnx-sys
+if ($LASTEXITCODE) { Pop-Location; throw 'the earlier speech library build could not be cleared' }
+Pop-Location
+"Native speech library: $archive, checked"
 
 # Leaves the builder's folders out of the program (Rust writes source paths into error messages).
 $remap = @("--remap-path-prefix=$env:USERPROFILE=/user", "--remap-path-prefix=$root=/prismtranscribe")
@@ -174,11 +196,12 @@ Copy-Item $installer.FullName (Join-Path $assets $upload) -Force
 "$hash  $upload" | Out-File -Encoding ascii (Join-Path $assets "$upload.sha256.txt")
 if ($Updates) {
     # After the code signature, because the update signature covers the exact bytes people download.
-    node (Join-Path $app 'ui\node_modules\@tauri-apps\cli\tauri.js') signer sign -f $updateKey (Join-Path $assets $upload)
+    # The version is written into the signature too, so a program refuses it under any other version.
+    $version = (Get-Content (Join-Path $app 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json).version
+    node (Join-Path $app 'ui\node_modules\@tauri-apps\cli\tauri.js') signer sign -f $updateKey --app-version $version (Join-Path $assets $upload)
     if ($LASTEXITCODE) { throw 'the update signature could not be made' }
     $sigFile = Join-Path $assets "$upload.sig"
     if (-not (Test-Path $sigFile)) { throw 'the update signature file was not written' }
-    $version = (Get-Content (Join-Path $app 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json).version
     $notes = if ($NotesFile) { (Get-Content $NotesFile -Raw).Trim() } else { "See the release notes for version $version." }
     $manifest = [ordered]@{
         version   = $version
