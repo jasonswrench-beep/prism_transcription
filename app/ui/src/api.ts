@@ -190,6 +190,18 @@ export interface ModelStatus {
   heavy: PackStatus;
 }
 
+/** The GPU Voice Pack, the shared add-on that holds NVIDIA's runtime for the heavy pack (crates/speech/src/gpu_pack.rs). */
+export interface GpuStatus {
+  nvidia: boolean;
+  /** The installed pack's release, when it is installed and safe to use. */
+  pack?: string | null;
+  /** whisper.cpp's CUDA backend is beside the heavy pack's program. */
+  whisper_cuda: boolean;
+  in_use: boolean;
+  /** The one-time note to show, if any. */
+  note?: string | null;
+}
+
 export interface Settings {
   offline: boolean;
   model_dir?: string | null;
@@ -401,6 +413,8 @@ export const api = {
   setHotkeys: (hotkeys: Record<string, string>, rewindOnResume: number) => invoke<Record<string, string>>('hotkeys_set', { hotkeys, rewindOnResume }),
   defaultHotkeys: () => invoke<Record<string, string>>('hotkeys_default'),
   settings: () => invoke<Settings>('settings_get'),
+  gpuStatus: () => invoke<GpuStatus>('gpu_status'),
+  gpuNoteDismiss: () => invoke<void>('gpu_note_dismiss'),
   saveSettings: (settings: Settings) => invoke<Settings>('settings_set', { settings }),
 };
 

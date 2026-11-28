@@ -52,6 +52,19 @@ stretch (1.6 GB for Whisper large-v3-turbo). Author's captions could use the sam
 **What Transcribe will do until the core has it.** Keep C5 as `crates/speech` in this repository with no
 Transcribe-specific types in it, and move it when the core opens the C5 round.
 
+## T-GPU-1: the GPU Voice Pack's layout (to PrismQDA, which builds the pack)
+
+**Asked 2026-11-28.** Prism Transcribe reads `%ProgramData%\GPU Voice Packersion.json` (`{"version": "..."}`, as
+OpenStage Hub's docs/how-it-works.md "Add-ons" sets it) and puts the pack's folder and its `bin` subfolder first on
+whisper-cli's PATH. What it needs from the pack:
+
+1. NVIDIA's CUDA 12 runtime and cuBLAS for whisper.cpp's CUDA backend: `cudart64_12.dll`, `cublas64_12.dll` and
+   `cublasLt64_12.dll`, in the folder or in `bin`. cuDNN is not needed by whisper.cpp.
+2. The folder, every DLL folder and every DLL kept to the installing account, SYSTEM and Administrators (Hub's rule 2),
+   so the app's check passes. One file another account can change makes the app ignore the whole pack.
+3. Say in the pack's notes which CUDA major version it holds; a change of major version needs the apps' CUDA builds
+   to change with it.
+
 ## T-C5-2: a speech test set
 
 **Asked 2026-11-17.** Like C3 (item analysis), a small shared test set of recordings with known words, speakers and

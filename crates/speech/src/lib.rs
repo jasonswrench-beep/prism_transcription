@@ -16,6 +16,7 @@
 //! start of the recording, as `f64`. Nothing in this crate touches the network.
 
 pub mod cluster;
+pub mod gpu_pack;
 pub mod install;
 pub mod job;
 pub mod models;

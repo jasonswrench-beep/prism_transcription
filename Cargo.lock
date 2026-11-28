@@ -3354,6 +3354,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "ureq 3.5.2",
+ "windows",
  "zip",
 ]
 

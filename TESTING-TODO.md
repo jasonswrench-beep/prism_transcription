@@ -3,6 +3,27 @@
 Things the build sessions could not check themselves. Newest phase first. When one is done, delete it and note the
 result in the matching results file.
 
+## The GPU Voice Pack (2026-11-28)
+
+Checked by tests (`crates/speech/src/gpu_pack.rs`: version.json, a folder or DLL another account can change, the
+CUDA backend beside whisper-cli). The alpha 3 installer was read file by file: it holds no NVIDIA file (whisper-cli,
+whisper.dll and the CPU ggml backends; the light pack's speech library is linked in, for the CPU). Not yet possible:
+the pack is not released, and whisper.cpp's CUDA backend (`ggml-cuda.dll`) cannot be built on this computer (Phase 0,
+"Graphics-card build of whisper.cpp"), so no installer has it yet. These need a person, once both exist:
+
+- [ ] **The note.** On a computer with an NVIDIA card, without the pack, with an installer whose `whisper` folder has
+  `ggml-cuda.dll`: the window opens with "For faster speech-to-text, install the GPU Voice Pack from the Hub." Dismiss
+  it; it does not come back after a restart. On a computer without an NVIDIA card (or with the pack): no note.
+- [ ] **Using the pack.** Install the pack from the Hub, restart, open Settings: the heavy pack says it runs on the
+  NVIDIA graphics card, with the pack's version. Transcribe `interview-60.wav` with the heavy pack: Task Manager shows
+  the graphics card working, it is much faster than on the processor, and the transcript's provenance names the pack.
+  whisper-cli finds `cudart64_12.dll` and `cublas64_12.dll` in the pack (on its PATH); if the pack holds a different
+  CUDA major version, whisper.cpp falls back to the processor and says so in its output.
+- [ ] **A planted folder.** As a second standard account, make `%ProgramData%\GPU Voice Pack` with a `version.json`
+  and a DLL before the pack is installed: the first account's Prism Transcribe does not use it (the note shows, and
+  the heavy pack runs on the processor).
+- [ ] **Without the pack.** Uninstall it: the heavy pack runs on the processor again, with no error.
+
 ## Security fixes after alpha 3 (2026-11-24)
 
 Checked by tests (`crates/engine/tests/shared_projects.rs`) and in the built window. These need a person:

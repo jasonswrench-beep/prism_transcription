@@ -7,7 +7,7 @@ use prism_transcribe_media as media;
 use prism_transcribe_speech::job::{self, JobOptions, MaskedVad, NoSpeakers};
 use prism_transcribe_speech::models::{self, ModelPack, HEAVY_PACK, LIGHT_PACK};
 use prism_transcribe_speech::sherpa::{Parakeet, PauseLabeller, SileroVad};
-use prism_transcribe_speech::{install, pipeline, wav, whisper, SpeechError, SpeechRecognizer};
+use prism_transcribe_speech::{gpu_pack, install, pipeline, wav, whisper, SpeechError, SpeechRecognizer};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -73,6 +73,9 @@ pub struct Settings {
     /// project folder does not point at the real names.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub key_files: std::collections::BTreeMap<String, PathBuf>,
+    /// The note about the GPU Voice Pack was dismissed, so it is not shown again. Set only by its Dismiss button.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gpu_note_dismissed: bool,
 }
 
 /// The editor's default keys (T4): foot-pedal style F-keys, Ctrl+T for a timestamp, Alt+1 to Alt+9 for speakers. Key names are the browser's
@@ -323,14 +326,48 @@ pub fn pack_status(settings: &Settings, pack: &ModelPack) -> PackStatus {
     PackStatus { id: pack.id.into(), name: pack.name.into(), installed: r.is_ok(), message: r.err().unwrap_or_default(), download_mb, program }
 }
 
+/// The GPU Voice Pack, as the app sees it at startup ([`gpu_pack`]).
+#[derive(Clone, Debug, Serialize)]
+pub struct GpuStatus {
+    /// An NVIDIA graphics card is in this computer.
+    pub nvidia: bool,
+    /// The installed pack's release, when it is installed and safe to use.
+    pub pack: Option<String>,
+    /// The heavy pack's whisper-cli has whisper.cpp's CUDA backend beside it, so it can use the pack.
+    pub whisper_cuda: bool,
+    /// The heavy pack runs on the graphics card: all three of the above.
+    pub in_use: bool,
+    /// The one-time note to show, when there is an NVIDIA card, the pack is missing, this program could use it, and
+    /// the note was not dismissed.
+    pub note: Option<String>,
+}
+
+pub fn gpu_status(settings: &Settings) -> GpuStatus {
+    let nvidia = gpu_pack::has_nvidia_gpu();
+    let pack = if nvidia { gpu_pack::find() } else { None };
+    let whisper_cuda = whisper::find_program(settings.whisper.as_deref(), &settings.model_dir()).is_some_and(|p| gpu_pack::whisper_can_use(&p));
+    let note = (nvidia && pack.is_none() && whisper_cuda && !settings.gpu_note_dismissed).then(|| gpu_pack::INSTALL_NOTE.to_string());
+    GpuStatus { nvidia, in_use: nvidia && whisper_cuda && pack.is_some(), pack: pack.map(|p| p.version), whisper_cuda, note }
+}
+
+/// The pack whisper-cli should run with: only on a computer with an NVIDIA card, with the CUDA backend beside the program.
+fn gpu_pack_for(program: &Path) -> Option<gpu_pack::GpuPack> {
+    (gpu_pack::whisper_can_use(program) && gpu_pack::has_nvidia_gpu()).then(gpu_pack::find).flatten()
+}
+
 /// The recognizer for a pack: Parakeet inside this program, or Whisper through whisper.cpp. Also returns the engine's
 /// name for the provenance and the job options that suit it.
 fn recognizer(pack: &ModelPack, settings: &Settings, model_dir: &Path, work: &Path) -> Result<(Box<dyn SpeechRecognizer>, String, usize, bool)> {
     let threads = settings.threads();
     if pack.id == HEAVY_PACK.id {
         let program = whisper::find_program(settings.whisper.as_deref(), model_dir).ok_or_else(|| EngineError::ModelsMissing("the whisper.cpp program (whisper-cli.exe) was not found; set it in Settings".into()))?;
-        let w = whisper::WhisperCli::new(&program, &model_dir.join(models::WHISPER_MODEL), threads, work)?;
-        Ok((Box::new(w), "whisper.cpp (whisper-cli) with sherpa-onnx 2.0.1".into(), 8, true))
+        let mut w = whisper::WhisperCli::new(&program, &model_dir.join(models::WHISPER_MODEL), threads, work)?;
+        let mut engine = "whisper.cpp (whisper-cli) with sherpa-onnx 2.0.1".to_string();
+        if let Some(pack) = gpu_pack_for(&program) {
+            engine = format!("whisper.cpp (whisper-cli, given the GPU Voice Pack {} for the NVIDIA graphics card) with sherpa-onnx 2.0.1", pack.version);
+            w = w.with_gpu_pack(pack);
+        }
+        Ok((Box::new(w), engine, 8, true))
     } else {
         Ok((Box::new(Parakeet::new(model_dir, threads)?), "sherpa-onnx 2.0.1".into(), 1, false))
     }

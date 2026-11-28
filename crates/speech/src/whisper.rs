@@ -2,6 +2,8 @@
 //!
 //! whisper.cpp runs as a **separate program**, `whisper-cli.exe`, as OpenStage Author's C5 already does (its ADR
 //! 0002), so a build for the graphics card (Vulkan or CUDA) can replace the CPU build without changing this crate.
+//! With whisper.cpp's CUDA backend beside whisper-cli and the GPU Voice Pack installed, it runs on an NVIDIA card
+//! ([`crate::gpu_pack`]); the installer never carries NVIDIA's own files.
 //! Only the recognize job goes through it; voice detection and speaker labelling stay with sherpa-onnx, so the heavy
 //! pack needs the light pack beside it.
 //!
@@ -54,6 +56,8 @@ pub struct WhisperCli {
     model: PathBuf,
     threads: i32,
     work: PathBuf,
+    /// The GPU Voice Pack, when whisper-cli should load NVIDIA's runtime from it ([`crate::gpu_pack`]).
+    gpu: Option<crate::gpu_pack::GpuPack>,
 }
 
 impl WhisperCli {
@@ -65,7 +69,19 @@ impl WhisperCli {
         if !model.is_file() {
             return Err(SpeechError::MissingModel(model.display().to_string()));
         }
-        Ok(Self { program: program.into(), model: model.into(), threads: threads.max(1), work: work.into() })
+        Ok(Self { program: program.into(), model: model.into(), threads: threads.max(1), work: work.into(), gpu: None })
+    }
+
+    /// Run on the graphics card through the GPU Voice Pack: whisper-cli finds NVIDIA's runtime in the pack's folders.
+    /// whisper.cpp falls back to the CPU by itself if its CUDA backend cannot start.
+    pub fn with_gpu_pack(mut self, pack: crate::gpu_pack::GpuPack) -> Self {
+        self.gpu = Some(pack);
+        self
+    }
+
+    /// The pack this recognizer runs with, if any.
+    pub fn gpu_pack(&self) -> Option<&crate::gpu_pack::GpuPack> {
+        self.gpu.as_ref()
     }
 
     fn run(&self, pieces: &[(&[f32], f64)], language: Option<&str>) -> Result<Vec<Vec<Word>>> {
@@ -85,6 +101,9 @@ impl WhisperCli {
             cmd.arg("-m").arg(&self.model).args(["-t", &self.threads.to_string(), "-l", language.unwrap_or("auto"), "-ojf", "-np"]);
             for w in &wavs {
                 cmd.arg("-f").arg(w);
+            }
+            if let Some(path) = self.gpu.as_ref().and_then(crate::gpu_pack::path_with) {
+                cmd.env("PATH", path);
             }
             #[cfg(windows)]
             {

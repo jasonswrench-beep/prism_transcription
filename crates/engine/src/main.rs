@@ -130,6 +130,18 @@ fn main() {
                 Some("status") => {
                     let s = engine::pack_status(&settings, pack);
                     let hashed = if a.flags.is_empty() { models::verify(pack, &model_dir, true).map_err(|e| e.to_string()) } else { Ok(()) };
+                    if pack.id == models::HEAVY_PACK.id {
+                        let g = engine::gpu_status(&settings);
+                        println!(
+                            "Graphics card: {}",
+                            match (g.nvidia, g.pack.as_deref(), g.whisper_cuda) {
+                                (false, _, _) => "no NVIDIA card; whisper.cpp runs on the processor".to_string(),
+                                (true, Some(v), true) => format!("NVIDIA, with the GPU Voice Pack {v}"),
+                                (true, None, true) => "NVIDIA, but the GPU Voice Pack is not installed (or another account can change its folder)".to_string(),
+                                (true, _, false) => "NVIDIA, but whisper-cli has no CUDA backend (ggml-cuda.dll) beside it".to_string(),
+                            }
+                        );
+                    }
                     match (s.installed, hashed) {
                         (true, Ok(())) => println!("{} is installed in {}{}", pack.name, model_dir.display(), s.program.map(|p| format!(" (program: {p})")).unwrap_or_default()),
                         (_, Err(e)) => {

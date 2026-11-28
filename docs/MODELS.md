@@ -83,6 +83,25 @@ keep a checked copy and point `SHERPA_ONNX_ARCHIVE_DIR` at it so the build never
 | Speech to text | Whisper large-v3-turbo for whisper.cpp, `ggml-large-v3-turbo.bin`, 1,624,555,275 bytes, SHA-256 `1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69` (matches huggingface.co/ggerganov/whisper.cpp) | whisper.cpp **MIT** ([text](licences/whisper.cpp-MIT.txt)); OpenAI's Whisper code and weights **MIT** ([text](licences/openai-whisper-MIT.txt)). The Hugging Face card of the original says MIT. | **In the heavy pack (`heavy-1`) since phase 3.** The model manager downloads it from `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin` with the size and SHA-256 at left, into the shared folder as `ggml-large-v3-turbo.bin`. Run by whisper.cpp's `whisper-cli.exe` v1.9.5 (commit `d1be6fd`, the build OpenStage Author uses), a separate program (`tools/build-whisper.bat`). Smaller quantised versions exist (q8_0 874 MB, q5_0 574 MB) and would bring the pack nearer 1 GB. |
 | Diarization | pyannote speaker-diarization-community-1 | **CC BY 4.0** for the pipeline, behind a contact-details form ("...released under the CC-BY-4.0 license and will always remain freely accessible. By providing your details, you agree that we may email you occasionally..."). Its parts: the embedding is WeSpeaker ResNet34-LM, which its README says follows the VoxCeleb data's **CC BY 4.0**; the PLDA was trained by BUT Speech@FIT, no separate licence stated. | Downloaded 2026-11-17 with the maintainer's account after accepting the form; both networks exported to ONNX (below). **Not in the heavy pack** (phase 0's recommendation for open decision 3): its embedding is the light pack's, and the heavy pack takes voice detection and speakers from the light pack. |
 
+### The graphics card: the GPU Voice Pack
+
+No Prism Transcribe installer holds NVIDIA's own files, and the app works on the processor without them. NVIDIA's CUDA
+runtime comes only in the **GPU Voice Pack**, an add-on shared by both suites (built in the PrismQDA repository, with
+only the files NVIDIA's licence lists as redistributable, and NVIDIA's licence notice). Prism Hub and OpenStage Hub
+offer it on a computer with an NVIDIA card. It installs to `%ProgramData%\GPU Voice Pack` and writes `version.json`
+there.
+
+At startup the app looks for it (`crates/speech/src/gpu_pack.rs`). With an NVIDIA card and the pack, the heavy pack's
+whisper-cli is started with the pack's folder (and its `bin`) first on its PATH, so whisper.cpp's own CUDA backend,
+`ggml-cuda.dll` beside whisper-cli (whisper.cpp's file, MIT, not NVIDIA's), can load the runtime. The pack is used only
+while its folder, `version.json`, DLL folders and DLLs are kept to the person, the system and the administrators, the
+test Prism Hub makes, because any account can make folders under `%ProgramData%`. With an NVIDIA card, no pack and a
+whisper-cli that could use it, the window shows once: "For faster speech-to-text, install the GPU Voice Pack from the
+Hub." The light pack's speech library is linked into the program for the processor and does not use the pack.
+
+`app\BUILD-INSTALLER.ps1` refuses a `-Whisper` folder that holds NVIDIA's files. whisper.cpp's CUDA backend is not yet
+built (Phase 0: CUDA 12.8 refuses Visual Studio 2026), so today's installers run whisper.cpp on the processor only.
+
 ### community-1 and ONNX
 
 Downloaded on 2026-11-17 into a folder outside the repository with a read token the maintainer

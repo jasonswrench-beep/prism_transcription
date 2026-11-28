@@ -387,10 +387,27 @@ fn settings_get() -> Settings {
 
 #[tauri::command]
 fn settings_set(mut settings: Settings) -> Res<Settings> {
-    // Where the key files are is set only by De-identify; the Settings window never overwrites it.
-    settings.key_files = Settings::load().key_files;
+    // Where the key files are is set only by De-identify, and the GPU Voice Pack note's dismissal only by its own
+    // button; the Settings window never overwrites either.
+    let saved = Settings::load();
+    settings.key_files = saved.key_files;
+    settings.gpu_note_dismissed = saved.gpu_note_dismissed;
     settings.save().map_err(err)?;
     Ok(Settings::load())
+}
+
+/// The GPU Voice Pack at startup: whether the heavy pack runs on the graphics card, and the one-time note to show.
+#[tauri::command]
+fn gpu_status() -> engine::GpuStatus {
+    engine::gpu_status(&Settings::load())
+}
+
+/// The GPU Voice Pack note was dismissed: it is not shown again.
+#[tauri::command]
+fn gpu_note_dismiss() -> Res<()> {
+    let mut settings = Settings::load();
+    settings.gpu_note_dismissed = true;
+    settings.save().map_err(err)
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1017,6 +1034,8 @@ fn main() {
             models_install,
             models_import_zip,
             settings_get,
+            gpu_status,
+            gpu_note_dismiss,
             settings_set,
             editor_info,
             peaks,

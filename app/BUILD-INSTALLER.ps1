@@ -145,6 +145,14 @@ if ($Sign) {
 }
 if ($Whisper) {
     if (-not (Test-Path (Join-Path $Whisper 'whisper-cli.exe'))) { throw "$Whisper has no whisper-cli.exe" }
+    # NVIDIA's own files (the CUDA runtime, cuBLAS, cuDNN and the rest) never go in this installer: they come only in
+    # the GPU Voice Pack, an add-on the Hubs install (crates\speech\src\gpu_pack.rs). whisper.cpp's ggml-cuda.dll is
+    # whisper.cpp's own and may come along; it loads NVIDIA's files from the pack, or does nothing without it.
+    $nvidia = Get-ChildItem (Join-Path $Whisper '*') -Include '*.exe', '*.dll' | Where-Object {
+        $_.Name -match '^(cudart|cublas|cublasLt|cudnn|cufft|curand|cusolver|cusparse|nvrtc|nvJitLink|nvblas|nppc|npp|nvcuda|nvml|cupti|nvToolsExt)' -or
+        $_.VersionInfo.CompanyName -match 'NVIDIA'
+    }
+    if ($nvidia) { throw "$Whisper holds NVIDIA's own files ($(($nvidia | ForEach-Object Name) -join ', ')). They belong in the GPU Voice Pack, not in this installer: take them out of the folder" }
     $stage = Join-Path $work 'whisper'
     # The staged copies are kept, signed, while the files they came from are unchanged (names and SHA-256 in
     # whisper.source.txt), so a second build does not sign them all again; files already signed are left as they are.

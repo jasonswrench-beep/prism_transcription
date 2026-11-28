@@ -28,6 +28,7 @@ import {
   type InstallEvent,
   type JobEvent,
   type MediaFile,
+  type GpuStatus,
   type ModelStatus,
   type Progress,
   type ProjectView,
@@ -69,6 +70,8 @@ export function App() {
   const [job, setJob] = useState<{ id: string; progress: Progress | null } | null>(null);
   const [install, setInstall] = useState<InstallEvent | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // Shown once: an NVIDIA graphics card, no GPU Voice Pack, and a heavy pack program that could use it.
+  const [gpuNote, setGpuNote] = useState<string | null>(null);
   const [importPaths, setImportPaths] = useState<string[] | null>(null);
   const [importing, setImporting] = useState(0);
   const [newProject, setNewProject] = useState(false);
@@ -108,6 +111,7 @@ export function App() {
   useEffect(() => {
     api.modelsStatus().then(setModels);
     api.settings().then(setSettings);
+    api.gpuStatus().then((g) => setGpuNote(g.note ?? null), () => {});
     refresh(); // a reloaded window finds the project the app still has open
     const offs = [
       on<JobEvent>('job', (e) => {
@@ -243,6 +247,22 @@ export function App() {
         <div className="notice" role="status">
           <span>{notice}</span>
           <Button className="quiet" onPress={() => setNotice(null)} aria-label="Dismiss the message">
+            Dismiss
+          </Button>
+        </div>
+      )}
+
+      {gpuNote && (
+        <div className="notice" role="status">
+          <span>{gpuNote}</span>
+          <Button
+            className="quiet"
+            onPress={() => {
+              setGpuNote(null);
+              api.gpuNoteDismiss().catch((e) => setNotice(message(e)));
+            }}
+            aria-label="Dismiss the GPU Voice Pack note"
+          >
             Dismiss
           </Button>
         </div>
@@ -1010,6 +1030,10 @@ function HeavyPack(props: {
   const h = props.models.heavy;
   const pr = props.install?.progress;
   const heavyDownloading = pr?.file === 'ggml-large-v3-turbo.bin';
+  const [gpu, setGpu] = useState<GpuStatus | null>(null);
+  useEffect(() => {
+    api.gpuStatus().then(setGpu, () => setGpu(null));
+  }, [props.settings.whisper]);
   return (
     <section className="heavy" aria-labelledby="heavy-heading">
       <h3 id="heavy-heading">Heavy pack (optional)</h3>
@@ -1018,6 +1042,15 @@ function HeavyPack(props: {
         graphics card; on the processor alone it can take longer than the recording. It needs the light pack too.
       </p>
       <p role="status">{h.installed ? 'Installed and ready.' : h.message || 'Not installed.'}</p>
+      {gpu?.nvidia && (
+        <p className="hint">
+          {gpu.in_use
+            ? `Runs on the NVIDIA graphics card, with the GPU Voice Pack ${gpu.pack}.`
+            : !gpu.whisper_cuda
+              ? 'Runs on the processor: this whisper.cpp program has no graphics-card support.'
+              : 'Runs on the processor. For faster speech-to-text, install the GPU Voice Pack from the Hub.'}
+        </p>
+      )}
       {pr && heavyDownloading ? (
         <ProgressBar aria-label="Downloading the heavy pack" value={(pr.pack_done / pr.pack_total) * 100}>
           {({ percentage }) => (
