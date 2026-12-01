@@ -1,7 +1,7 @@
 # Requests to the shared core (openstage-core)
 
 What Prism Transcribe needs from the core, in the form other suite tools use. The core's notes are
-`C:\Dev\openstage-core\CORE-NOTES.md`; nothing here is built in the core yet.
+`CORE-NOTES.md` in the openstage-core repository; nothing here is built in the core yet.
 
 ## T-C5-1: lift C5, the speech engine, with a three-job contract
 

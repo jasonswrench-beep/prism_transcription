@@ -70,6 +70,8 @@ pub fn use_file(path: &Path) {
 }
 
 /// Whether the person here linked this recording, or agreed to use it, in this project.
+/// Keyed by the id written in the project file, so a crafted project that copies a known id can reach
+/// only files the person here already agreed to; the agreement never widens to a new path.
 pub fn link_agreed(id: &str, source: &str) -> bool {
     !id.is_empty() && store().projects.get(id).is_some_and(|k| k.links.contains(source))
 }

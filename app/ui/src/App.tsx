@@ -1045,7 +1045,7 @@ function HeavyPack(props: {
       {gpu?.nvidia && (
         <p className="hint">
           {gpu.in_use
-            ? `Runs on the NVIDIA graphics card, with the GPU Voice Pack ${gpu.pack}.`
+            ? `Runs on the graphics card, with the GPU Voice Pack ${gpu.pack}.`
             : !gpu.whisper_cuda
               ? 'Runs on the processor: this whisper.cpp program has no graphics-card support.'
               : 'Runs on the processor. For faster speech-to-text, install the GPU Voice Pack from the Hub.'}

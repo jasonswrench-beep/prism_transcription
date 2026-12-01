@@ -144,7 +144,7 @@ export function PrivacyDialog(props: { isOpen: boolean; project: ProjectView; se
                 <p>
                   Off. Anyone who can open the project folder can read its transcripts. With a password, each transcript (and the key file) is sealed
                   with XChaCha20-Poly1305, under a key made from the password with Argon2id; the password itself is stored nowhere. Recordings are not
-                  sealed, so full-disk encryption (BitLocker) is still recommended.
+                  sealed, so full-disk encryption, such as the one built into Windows, is still recommended.
                 </p>
                 <NewPassword label="Protect the transcripts" busy={busy} needsConsent onSet={(pw) => setPassword(pw, 'The transcripts are sealed with the password.')} />
               </>

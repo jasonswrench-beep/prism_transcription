@@ -47,7 +47,7 @@ bytes, SHA-256 `72b7d82966677353ff8057c03ab129d953250d972ddcdb8fe9a7e484c5ef910e
    marked as a pre-release for an alpha or beta, with the two files from `target\release-assets\`, titled "Prism Transcribe 0.1.0 alpha 1", the body in plain words with a "Download" list
    (each file's name, size and SHA-256) and a note that it is an alpha, as PrismQDA's betas do.
 
-## In Prism Hub (C:\Dev\OpenStage-Hub, under its own CLAUDE.md)
+## In Prism Hub (the OpenStage-Hub repository, under its own CLAUDE.md)
 
 6. **The catalog entry**, in `brands\prism\apps.json` under `apps`, with an icon in `brands\prism\icons\` (an SVG of at
    most 32 KB; `assets\icon.svg` here, checked for size):
@@ -72,7 +72,7 @@ bytes, SHA-256 `72b7d82966677353ff8057c03ab129d953250d972ddcdb8fe9a7e484c5ef910e
    soon until the repository is public and has a release. Then `Update Prism Catalog.bat` signs and publishes the
    catalog (it needs `gh` signed in and the catalog key's password).
 
-## In PrismQDA (C:\Dev\prismqda, under its own CLAUDE.md)
+## In PrismQDA (the prismqda repository, under its own CLAUDE.md)
 
 7. **The matching development item** (the spec's phase 5 note), for `TODO.md` under the development list:
 
