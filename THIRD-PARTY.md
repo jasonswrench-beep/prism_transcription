@@ -226,7 +226,7 @@ sherpa-onnx and ONNX Runtime are linked into the program (Apache 2.0 and MIT; se
 | cargo_toml | 1.0.1 | Apache-2.0 OR MIT |
 | cfb | 0.14.0 | MIT |
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 |
-| cookie | 0.18.2 | MIT OR Apache-2.0 |
+| cookie | 0.18.3 | MIT OR Apache-2.0 |
 | crossbeam-channel | 0.5.17 | MIT OR Apache-2.0 |
 | crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 |
 | cssparser | 0.37.0 | MPL-2.0 |

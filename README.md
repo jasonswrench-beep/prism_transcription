@@ -4,7 +4,7 @@ Prism Transcribe turns interview and focus-group recordings into speaker-labelle
 researcher's own Windows computer, and sends them to PrismQDA. Nothing leaves the machine: the audio, the transcript
 and every file in between stay local, and the speech models run on the computer itself.
 
-**Status: 0.1.0-alpha.3, a preview ([releases](https://github.com/jasonswrench-beep/prism_transcription/releases)): signed, for testing, not yet in Prism Hub. From 0.1.0-alpha.2 on, Check for updates installs newer ones.** The app creates or opens a
+**Status: 1.0.0, the first stable release ([releases](https://github.com/jasonswrench-beep/prism_transcription/releases)): signed, not yet in Prism Hub. From 0.1.0-alpha.2 on, Check for updates installs newer ones.** The app creates or opens a
 project, imports recordings, installs and checks its speech models (or imports them from an offline zip), transcribes
 them through a batch queue, and opens each transcript in an editor:
 - **Panes:** the transcript beside the recording, with its picture when it has one, a waveform and a whole-file overview with a colour band per speaker.
@@ -34,7 +34,7 @@ specification (six phases, requirements T1 to T8); phase 0's measurements are in
 | Folder | What it holds |
 |---|---|
 | `crates/core` | The transcript data model (JSON, schema version 1), projects (one folder each), the editing rules (word times kept through edits, notation, find and replace, the clean view, speakers: merge, split, reassign), de-identification (name map, pattern and suggestion passes, audit log, key file, final check), password protection, the Word and text exports, captions and the table (`formats`), the .prismtx and .qdpx packages (`package`), and the batch queue's state (`queue`). |
-| `crates/media` | Decoding: WAV, MP3, M4A, FLAC and OGG in Rust; video and other formats through an FFmpeg program if one is found. Writes the 16 kHz mono copy the speech engine reads, or one per track or channel. |
+| `crates/media` | Decoding: WAV, MP3, M4A, FLAC and OGG in Rust; video and other formats through an FFmpeg program if one is found (the person installs it; the app ships none, and Settings and Help say how). Writes the 16 kHz mono copy the speech engine reads, or one per track or channel. |
 | `crates/speech` | The speech engine adapter (C5): detect voice, recognize speech, label speakers, behind one small contract, with sherpa-onnx as the first plugin and whisper.cpp (a separate program) as the second; the resumable transcription job; one microphone per person (bleed and crosstalk); the model manager (download with SHA-256 checks, offline zip). Written to move into the shared core unchanged (see [CORE-REQUESTS.md](CORE-REQUESTS.md)). |
 | `crates/engine` | Import, transcribe, de-identify and export joined up, for the app and for `prism-transcribe-cli`; Windows' spell checker for the suggestions pass; the data handling statement. |
 | `crates/bench` | `bench.exe`: phase 0's benchmark; speed, memory and, with a truth file, accuracy. |

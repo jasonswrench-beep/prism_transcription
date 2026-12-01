@@ -1,0 +1,17 @@
+Prism Transcribe 1.0, the first stable release. It closes the issues a security review found in alpha 3. Update now if you open projects that other people send you.
+
+Fixed, shared projects: opening a project no longer opens whatever recordings its file names. A recording on a network, on a device path, outside the project folder or reached through a link is never opened. Any other file on this computer is opened only after it was imported here or you agreed to it, once for each project; the recordings list asks, and lets you link the file yourself. Recording ids in a project file are checked before they are used.
+
+Fixed, privacy: temporary audio is deleted when an import, a transcription or a speaker search ends, however it ends. A cancelled transcription keeps only its checkpoint, sealed when the project has a password; a failed one keeps nothing. The data handling statement now says exactly that. If someone removes the password from a project's file, the app notices and saves nothing in plain text until you agree.
+
+Fixed, safety: updates are accepted only when their signature names the version announced. Spreadsheet cells are never written as formulas. FFmpeg reads local files only. Uninstalling with the delete box ticked also removes the settings.
+
+Fixed, speech models: when the models count as not installed, the app says which file is missing, the wrong size or could not be read. It checks again whenever its window comes back into focus, so a passing problem no longer shows "not installed" until a restart.
+
+FFmpeg: WAV, MP3, M4A, FLAC and OGG need nothing more. Video, WMA, Opus and other formats need FFmpeg, a free program you install yourself; Settings and Help say how, and the app finds it without a restart.
+
+Ready for the GPU Voice Pack: with an NVIDIA graphics card, the heavy pack will use the optional GPU Voice Pack once it is installed from Prism Hub or OpenStage Hub. This installer holds no NVIDIA files.
+
+If you used alpha 1 or alpha 2 to export a de-identified package, export it again: those files hold the recording's file name and folder.
+
+Keep your original recordings, and check transcripts against them before relying on them.
