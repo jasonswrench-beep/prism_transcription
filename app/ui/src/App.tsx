@@ -40,7 +40,7 @@ import {
   type TrackMode,
   type NotLinked,
 } from './api';
-import { duration, hms, LOW_CONFIDENCE, progressText, errorText, languageCode, sentence } from './format';
+import { duration, hms, LOW_CONFIDENCE, progressText, errorText, languageCode, modelsProblem, sentence } from './format';
 import { Editor } from './editor/Editor';
 import { DeidView } from './deid';
 import { PrivacyDialog, UnlockPanel } from './privacy';
@@ -392,7 +392,7 @@ export function App() {
       )}
 
       <footer className="statusbar">
-        <span>{models ? (models.installed ? 'Speech models installed' : 'Speech models not installed') : '…'}</span>
+        <span title={modelsProblem(models) ?? undefined}>{models ? (models.installed ? 'Speech models installed' : 'Speech models not installed') : '…'}</span>
         {settings.offline && (
           <span className="offline" title="Offline: Prism Transcribe makes no network calls">
             <span aria-hidden="true">🔒</span> Offline
@@ -673,6 +673,9 @@ function ModelsPanel(props: { models: ModelStatus; settings: Settings; install: 
       <p>
         Prism Transcribe needs its speech models once: about {props.models.download_mb} MB to download, kept in <code>{props.models.dir}</code> and
         shared with other suite tools. They run on this computer; nothing you record is sent anywhere.
+      </p>
+      <p role="status" className="hint">
+        Not installed yet: {modelsProblem(props.models)}
       </p>
       {pr ? (
         <ProgressBar aria-label="Downloading the speech models" value={(pr.pack_done / pr.pack_total) * 100}>

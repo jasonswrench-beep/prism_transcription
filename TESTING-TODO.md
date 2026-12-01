@@ -3,6 +3,17 @@
 Things the build sessions could not check themselves. Newest phase first. When one is done, delete it and note the
 result in the matching results file.
 
+## Why the speech models are "not installed" (2026-12-01)
+
+Alpha 3 said "Speech models not installed" with no reason, once while all six files were in place: that window had
+checked once at start-up while the folder could not be read, and kept the answer. The check now names the file that
+is missing, the wrong size, a folder, or unreadable (tested in `crates/speech/src/models.rs` and `format.test.ts`).
+For a person, on a build from this commit:
+
+- [ ] Rename `silero_vad.onnx` in the speech models folder and start the app: the Speech models panel should say
+  "Not installed yet: A model file is missing: …\silero_vad.onnx.", and hovering over "Speech models not installed"
+  in the status bar should show the same. Rename it back and restart: "Speech models installed".
+
 ## The GPU Voice Pack (2026-11-28)
 
 Checked by tests (`crates/speech/src/gpu_pack.rs`: version.json, a folder or DLL another account can change, the

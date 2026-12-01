@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { duration, errorText, hms, languageCode, progressText, sentence } from './format';
+import { duration, errorText, hms, languageCode, modelsProblem, progressText, sentence } from './format';
 
 test('hms', () => {
   assert.equal(hms(0), '00:00:00');
@@ -50,4 +50,18 @@ test('command arguments are camelCase, as Tauri reads them', async () => {
       assert.ok(!key.includes('_'), `${command}: argument ${key} must be camelCase`);
     }
   }
+});
+
+test('modelsProblem says which model file is wrong', () => {
+  assert.equal(modelsProblem(null), null);
+  assert.equal(modelsProblem({ installed: true, message: '' }), null);
+  assert.equal(
+    modelsProblem({ installed: false, message: String.raw`a model file is missing: C:\models\silero_vad.onnx` }),
+    String.raw`A model file is missing: C:\models\silero_vad.onnx.`,
+  );
+  assert.equal(
+    modelsProblem({ installed: false, message: String.raw`a model file is the wrong size or damaged: C:\models\tokens.txt is 4 bytes; it should be 2` }),
+    String.raw`A model file is the wrong size or damaged: C:\models\tokens.txt is 4 bytes; it should be 2.`,
+  );
+  assert.match(modelsProblem({ installed: false, message: ' ' }) ?? '', /download or import the models again/);
 });

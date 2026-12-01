@@ -34,6 +34,12 @@ pub const SAMPLE_RATE: u32 = 16_000;
 pub enum SpeechError {
     #[error("a model file is missing: {0}")]
     MissingModel(String),
+    /// The file is there but is not the published one: the wrong size, or (when checked) the wrong SHA-256.
+    #[error("a model file is the wrong size or damaged: {0}")]
+    WrongModelFile(String),
+    /// The file or its folder could not be looked at just now (permissions, a drive that is away, another program).
+    #[error("a model file could not be read: {path} ({reason})")]
+    UnreadableModel { path: String, reason: String },
     #[error("the speech engine could not load {what}: check that the model files are complete")]
     LoadFailed { what: String },
     #[error("the speech engine returned no result for {what}")]

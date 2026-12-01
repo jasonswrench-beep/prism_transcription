@@ -78,14 +78,19 @@ pub fn default_model_dir() -> PathBuf {
 pub fn verify(pack: &ModelPack, dir: &Path, hash: bool) -> Result<()> {
     for f in pack.files {
         let p = dir.join(f.path);
-        let meta = std::fs::metadata(&p).map_err(|_| SpeechError::MissingModel(p.display().to_string()))?;
+        let meta = match std::fs::metadata(&p) {
+            Ok(m) if m.is_file() => m,
+            Ok(_) => return Err(SpeechError::MissingModel(format!("{} (a folder is there, not the file)", p.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(SpeechError::MissingModel(p.display().to_string())),
+            Err(e) => return Err(SpeechError::UnreadableModel { path: p.display().to_string(), reason: e.to_string() }),
+        };
         if meta.len() != f.bytes {
-            return Err(SpeechError::MissingModel(format!("{} (size {} bytes, expected {})", p.display(), meta.len(), f.bytes)));
+            return Err(SpeechError::WrongModelFile(format!("{} is {} bytes; it should be {}", p.display(), meta.len(), f.bytes)));
         }
         if hash {
             let got = sha256_file(&p)?;
             if got != f.sha256 {
-                return Err(SpeechError::MissingModel(format!("{} (SHA-256 {got}, expected {})", p.display(), f.sha256)));
+                return Err(SpeechError::WrongModelFile(format!("{} has SHA-256 {got}; it should be {}", p.display(), f.sha256)));
             }
         }
     }
@@ -104,4 +109,51 @@ pub fn sha256_file(path: &Path) -> Result<String> {
         hasher.update(&buf[..n]);
     }
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PACK: ModelPack = ModelPack {
+        id: "test-1",
+        name: "Test pack",
+        files: &[
+            ModelFile { path: "a.onnx", bytes: 3, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
+            ModelFile { path: "sub/b.txt", bytes: 2, sha256: "" },
+        ],
+    };
+
+    /// The check names the file that is missing, the wrong size, or a folder, so the app can say why the pack is
+    /// "not installed" (alpha 3 said only that).
+    #[test]
+    fn verify_names_the_file_and_what_is_wrong_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.onnx");
+        let b = dir.path().join("sub").join("b.txt");
+
+        let e = verify(&PACK, dir.path(), false).unwrap_err().to_string();
+        assert!(e.starts_with("a model file is missing: ") && e.ends_with("a.onnx"), "{e}");
+
+        std::fs::write(&a, b"abc").unwrap();
+        let e = verify(&PACK, dir.path(), false).unwrap_err().to_string();
+        assert!(e.starts_with("a model file is missing: ") && e.ends_with("b.txt"), "{e}");
+
+        std::fs::create_dir_all(&b).unwrap();
+        let e = verify(&PACK, dir.path(), false).unwrap_err().to_string();
+        assert!(e.contains("b.txt (a folder is there, not the file)"), "{e}");
+
+        std::fs::remove_dir(&b).unwrap();
+        std::fs::write(&b, b"abcd").unwrap();
+        let e = verify(&PACK, dir.path(), false).unwrap_err().to_string();
+        assert!(e.starts_with("a model file is the wrong size or damaged: "), "{e}");
+        assert!(e.ends_with("b.txt is 4 bytes; it should be 2"), "{e}");
+
+        std::fs::write(&b, b"ab").unwrap();
+        assert!(verify(&PACK, dir.path(), false).is_ok());
+
+        std::fs::write(&a, b"abd").unwrap();
+        let e = verify(&PACK, dir.path(), true).unwrap_err().to_string();
+        assert!(e.contains("a.onnx has SHA-256 ") && e.contains("; it should be ba7816bf"), "{e}");
+    }
 }

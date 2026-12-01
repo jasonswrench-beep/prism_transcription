@@ -43,6 +43,13 @@ export function sentence(text: string): string {
   return /[.!?…)]$/.test(c) ? c : `${c}.`;
 }
 
+/** Why the speech models count as not installed, as a sentence the person can act on (which file is missing, the
+ * wrong size, or could not be read, from the program's own check); null when they are installed or not checked yet. */
+export function modelsProblem(m: { installed: boolean; message: string } | null): string | null {
+  if (!m || m.installed) return null;
+  return m.message.trim() ? sentence(m.message) : 'The check found no reason; download or import the models again.';
+}
+
 /** What went wrong, as a sentence, from whatever a command threw. */
 export function errorText(e: unknown): string {
   return sentence(errorWords(e));
