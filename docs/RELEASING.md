@@ -19,6 +19,12 @@ pre-release: https://github.com/jasonswrench-beep/prism_transcription/releases/t
 bytes, SHA-256 `72b7d82966677353ff8057c03ab129d953250d972ddcdb8fe9a7e484c5ef910e`), and its `latest.json` put in
 `update-feed`: the first update Check for updates can offer.
 
+**Done for 1.0.0 (2026-12-01), the first stable release:** commit `818f1e9` tagged and built signed with `-Updates`
+(by double-clicking `BUILD SIGNED TRANSCRIBE RELEASE.bat` on the maintainer's desktop), published as a normal release
+marked latest: https://github.com/jasonswrench-beep/prism_transcription/releases/tag/v1.0.0 (setup 13,658,000 bytes,
+SHA-256 `eaf9f6cf5fadf3e2041660b3c37209112043feb7c931ba76c7850e73486b029a`), and its `latest.json` put in
+`update-feed`, so alpha 2 and alpha 3 are offered it. No FFmpeg is shipped; the app guides the person to install it.
+
 **Still to do:** the Prism Hub entry (step 6) and the PrismQDA item (step 7).
 
 ## In this repository
