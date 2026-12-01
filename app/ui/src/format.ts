@@ -50,6 +50,29 @@ export function modelsProblem(m: { installed: boolean; message: string } | null)
   return m.message.trim() ? sentence(m.message) : 'The check found no reason; download or import the models again.';
 }
 
+/** How to get FFmpeg, said beside "not found": what still works without it, and the two ways to get it. The person
+ * installs it themselves; Prism Transcribe ships none. */
+export const FFMPEG_HOW =
+  'Without FFmpeg, WAV, MP3, M4A, FLAC and OGG still import. For video, WMA, Opus and other formats, install FFmpeg, a free program: ' +
+  'type winget install Gyan.FFmpeg in a terminal, or download a Windows build linked from ffmpeg.org and choose its ffmpeg.exe here. ' +
+  'Prism Transcribe looks again each time its window comes back into focus.';
+
+/** Wrap a check so it runs once at a time: a call while one is still running is dropped, not queued. Used for the
+ * re-check when the window comes back into focus, which can fire several times in a row. */
+export function oneAtATime(check: () => Promise<unknown>): () => void {
+  let running = false;
+  return () => {
+    if (running) return;
+    running = true;
+    Promise.resolve()
+      .then(check)
+      .catch(() => {})
+      .finally(() => {
+        running = false;
+      });
+  };
+}
+
 /** What went wrong, as a sentence, from whatever a command threw. */
 export function errorText(e: unknown): string {
   return sentence(errorWords(e));

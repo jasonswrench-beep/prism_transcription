@@ -396,6 +396,7 @@ export const api = {
   statementText: () => invoke<string>('statement_text'),
   statementExport: (path: string) => invoke<void>('statement_export', { path }),
   modelsStatus: () => invoke<ModelStatus>('models_status'),
+  ffmpegFound: () => invoke<string | null>('ffmpeg_found'),
   modelsInstall: (pack?: string) => invoke<void>('models_install', { pack: pack ?? null }),
   modelsImportZip: (path: string, pack?: string) => invoke<ModelStatus>('models_import_zip', { path, pack: pack ?? null }),
   speakersEdit: (op: SpeakerOp, speakers: Speaker[], turns: Turn[]) => invoke<SpeakerEdit>('speakers_edit', { op, speakers, turns }),

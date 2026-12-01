@@ -13,6 +13,24 @@ For a person, on a build from this commit:
 - [ ] Rename `silero_vad.onnx` in the speech models folder and start the app: the Speech models panel should say
   "Not installed yet: A model file is missing: …\silero_vad.onnx.", and hovering over "Speech models not installed"
   in the status bar should show the same. Rename it back and restart: "Speech models installed".
+- [ ] **The re-check on focus.** With the app open and the models installed, rename `silero_vad.onnx`, click another
+  program, then click back into Prism Transcribe: the status bar should change to "Speech models not installed"
+  without a restart. Rename it back, click away and back: "Speech models installed" again.
+
+## FFmpeg: guided, not shipped, for 1.0 (2026-12-01)
+
+Jason's decision: Transcribe 1.0 ships no FFmpeg and tells the person how to get it. Settings, the status bar's
+tooltip, Help and the import error say that WAV, MP3, M4A, FLAC and OGG need nothing more, and give two ways to get it
+(`winget install Gyan.FFmpeg`, or a Windows build linked from ffmpeg.org chosen in Settings). The app also looks in
+winget's program-link folders, so an FFmpeg installed while it runs is found when its window regains focus (tested in
+`crates/media/src/lib.rs` and `format.test.ts`). For a person, on a build from this commit, on a computer without FFmpeg:
+
+- [ ] Settings shows "FFmpeg (for video and other formats): not found" with the hint below it; with a project open,
+  the status bar's "No FFmpeg" shows the same hint when the pointer rests on it.
+- [ ] Import an MP4 or WMA: the message should name FFmpeg and say how to get it.
+- [ ] With the app still open, run `winget install Gyan.FFmpeg` in a terminal, then click back into Prism Transcribe:
+  Settings and the status bar should show the FFmpeg found (under `...\Microsoft\WinGet\Links\`), and the same
+  file should now import.
 
 ## The GPU Voice Pack (2026-11-28)
 
@@ -222,7 +240,7 @@ Build the app first (README, "Building"); it is `target\release\prism-transcribe
   progress bar's text, the transcript as plain text. Phase 2 makes the editor fully keyboard-driven; this is the
   first look.
 - [ ] **A video file.** Import an MP4 or MKV. This computer has an FFmpeg (a GPL build from winget) on the PATH, which
-  the app found. Whether the app ships an LGPL FFmpeg is still open (the FFmpeg item below).
+  the app found. For 1.0 the app ships none and guides the person to install it (the FFmpeg section above).
 
 ## Phase 0
 
@@ -243,6 +261,8 @@ Build the app first (README, "Building"); it is `target\release\prism-transcribe
   after download (docs/MODELS.md, "The change to the embedding model").
 - [ ] **FFmpeg.** OpenStage Author's ADR 0002 says "OpenStage has a rule against shipping FFmpeg"; this spec plans an
   LGPL-only FFmpeg as a separate program for video and unusual audio. Settle which holds before phase 1 builds import.
+  For 1.0 (2026-12-01) Jason chose neither: the app guides the person to install FFmpeg themselves. Whether a later
+  version ships an LGPL build, or a shared media pack through the Hubs, is still open.
 - [ ] **Graphics-card build of whisper.cpp.** CUDA 12.8 on this computer refuses Visual Studio 2026's compiler, so
   the heavy pack's whisper.cpp was not built for the GPU. Either install the Vulkan SDK (whisper.cpp's Vulkan build
   works with any recent compiler) or a CUDA release that supports Visual Studio 2026; then a build session can run

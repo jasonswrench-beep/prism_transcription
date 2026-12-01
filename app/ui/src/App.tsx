@@ -40,7 +40,7 @@ import {
   type TrackMode,
   type NotLinked,
 } from './api';
-import { duration, hms, LOW_CONFIDENCE, progressText, errorText, languageCode, modelsProblem, sentence } from './format';
+import { duration, FFMPEG_HOW, hms, LOW_CONFIDENCE, oneAtATime, progressText, errorText, languageCode, modelsProblem, sentence } from './format';
 import { Editor } from './editor/Editor';
 import { DeidView } from './deid';
 import { PrivacyDialog, UnlockPanel } from './privacy';
@@ -64,6 +64,7 @@ function message(e: unknown): string {
 export function App() {
   const [project, setProject] = useState<ProjectView | null>(null);
   const [models, setModels] = useState<ModelStatus | null>(null);
+  const [ffmpegFound, setFfmpegFound] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>({ offline: false });
   const [selected, setSelected] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<Transcript | null>(null);
@@ -110,6 +111,7 @@ export function App() {
 
   useEffect(() => {
     api.modelsStatus().then(setModels);
+    api.ffmpegFound().then(setFfmpegFound, () => {});
     api.settings().then(setSettings);
     api.gpuStatus().then((g) => setGpuNote(g.note ?? null), () => {});
     refresh(); // a reloaded window finds the project the app still has open
@@ -156,6 +158,24 @@ export function App() {
     ];
     return () => offs.forEach((p) => p.then((off) => off()));
   }, [refresh]);
+
+  // Look at the speech models and FFmpeg again whenever the window comes back into focus. The start-up check alone
+  // could stick: a folder that could not be read for a moment at start-up showed "not installed" until a restart.
+  useEffect(() => {
+    const recheck = oneAtATime(() => Promise.all([api.modelsStatus().then(setModels), api.ffmpegFound().then(setFfmpegFound)]));
+    let off: (() => void) | undefined;
+    let gone = false;
+    import('@tauri-apps/api/window')
+      .then(({ getCurrentWindow }) => getCurrentWindow().onFocusChanged(({ payload: focused }) => focused && recheck()))
+      .then((u) => (gone ? u() : (off = u)))
+      .catch(() => {});
+    window.addEventListener('focus', recheck);
+    return () => {
+      gone = true;
+      off?.();
+      window.removeEventListener('focus', recheck);
+    };
+  }, []);
 
   useEffect(() => {
     if (!selected || project?.locked) return setTranscript(null);
@@ -399,7 +419,11 @@ export function App() {
           </span>
         )}
         {project?.protected && <span>{project.locked ? 'Transcripts sealed and locked' : 'Transcripts password protected'}</span>}
-        {project && <span>{project.ffmpeg ? 'FFmpeg found: video can be imported' : 'No FFmpeg: video and some audio formats cannot be imported'}</span>}
+        {project && (
+          <span title={ffmpegFound ? ffmpegFound : FFMPEG_HOW}>
+            {ffmpegFound ? 'FFmpeg found: video can be imported' : 'No FFmpeg: video and some audio formats cannot be imported (see Settings)'}
+          </span>
+        )}
         {project && (
           <Button className="quiet" isDisabled={job !== null} onPress={() => api.cleanUp().then((n) => setNotice(`Removed ${n} temporary file(s).`), (e) => setNotice(message(e)))}>
             Clean up temporary files
@@ -476,7 +500,7 @@ export function App() {
       <SettingsDialog
         isOpen={settingsOpen}
         settings={settings}
-        ffmpegFound={project?.ffmpeg ?? null}
+        ffmpegFound={ffmpegFound}
         models={models}
         install={install}
         onNotice={setNotice}
@@ -485,7 +509,8 @@ export function App() {
         onSave={async (s) => {
           setSettings(await api.saveSettings(s));
           setModels(await api.modelsStatus());
-          refresh(); // FFmpeg, found or not, shows in the status bar
+          setFfmpegFound(await api.ffmpegFound()); // found or not, it shows in the status bar and here
+          refresh();
           setSettingsOpen(false);
         }}
       />
@@ -996,6 +1021,7 @@ function SettingsDialog(props: {
                 </Button>
               )}
             </div>
+            {!s.ffmpeg && !props.ffmpegFound && <p className="hint">{FFMPEG_HOW}</p>}
           </section>
           {props.models && <HeavyPack models={props.models} settings={s} install={props.install} onWhisper={(w) => setS({ ...s, whisper: w || null })} onNotice={props.onNotice} onModels={props.onModels} />}
           <UpdatesCard />

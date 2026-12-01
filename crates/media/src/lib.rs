@@ -3,7 +3,8 @@
 //! WAV, MP3, M4A/AAC, FLAC and OGG Vorbis decode in Rust (symphonia). Video and everything else (WMA, OPUS, MKV,
 //! AVI, WEBM, MOV and MP4 that symphonia cannot read) go through FFmpeg as a **separate program**, never linked:
 //! the spec plans an LGPL-only build shipped beside the app. Until that is settled (TESTING-TODO.md), the app uses
-//! an `ffmpeg.exe` it finds: the path in `PRISM_FFMPEG`, one beside the program, or one on the PATH.
+//! an `ffmpeg.exe` it finds: the path in `PRISM_FFMPEG`, one beside the program, one on the PATH, or one winget
+//! installed. For 1.0 the app guides the person to install FFmpeg themselves and ships none.
 //!
 //! The original is only read. Playback uses the original; the 16 kHz copy lives in the project's `temp` folder.
 
@@ -27,7 +28,7 @@ pub enum MediaError {
     #[error("{0}")]
     Io(#[from] std::io::Error),
     /// The detail (the decoder's own words) is kept for the log, not shown: it is jargon to a reader.
-    #[error("this file could not be read as audio: it may be damaged, or in a format that needs FFmpeg, which was not found")]
+    #[error("this file needs FFmpeg, a free program that reads video and other formats, and none was found on this computer (or the file is damaged). To get FFmpeg, type winget install Gyan.FFmpeg in a terminal, or choose an ffmpeg.exe in Settings; then try again")]
     NeedsFfmpeg(String),
     #[error("this file could not be read as audio, even with FFmpeg: it may be damaged, or not a recording")]
     Ffmpeg(String),
@@ -213,16 +214,25 @@ pub fn decode_rust(input: &Path, output: &Path, progress: &mut dyn FnMut(f64) ->
     Ok(MediaInfo { duration: produced as f64 / TARGET_RATE as f64, source_rate: rate, source_channels: channels, has_video, audio_tracks, decoder: "rust".into() })
 }
 
-/// Where FFmpeg is, if anywhere: `PRISM_FFMPEG`, beside this program, or on the PATH.
+/// Where FFmpeg is, if anywhere: `PRISM_FFMPEG`, beside this program, on the PATH, or where winget puts the programs
+/// it installs. Looked for afresh each time, so an FFmpeg installed while the app runs is found without a restart.
 pub fn find_ffmpeg() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("PRISM_FFMPEG").map(PathBuf::from).filter(|p| p.is_file()) {
-        return Some(p);
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    ffmpeg_places(&|k| std::env::var_os(k), exe_dir.as_deref()).into_iter().find(|p| p.is_file())
+}
+
+/// Every place [`find_ffmpeg`] looks, in order. The PATH is the one this program started with, so a new install
+/// (`winget install Gyan.FFmpeg` adds itself to the PATH) is not on it until a restart; winget's own folders of
+/// program links, for this user and for every user, are therefore looked in by name.
+fn ffmpeg_places(env: &dyn Fn(&str) -> Option<std::ffi::OsString>, exe_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut places: Vec<PathBuf> = env("PRISM_FFMPEG").map(PathBuf::from).into_iter().collect();
+    places.extend(exe_dir.map(|d| d.join("ffmpeg.exe")));
+    if let Some(path) = env("PATH") {
+        places.extend(std::env::split_paths(&path).map(|d| d.join("ffmpeg.exe")));
     }
-    if let Some(p) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("ffmpeg.exe"))).filter(|p| p.is_file()) {
-        return Some(p);
-    }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join("ffmpeg.exe")).find(|p| p.is_file())
+    places.extend(env("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"Microsoft\WinGet\Links\ffmpeg.exe")));
+    places.extend(env("ProgramFiles").map(|d| PathBuf::from(d).join(r"WinGet\Links\ffmpeg.exe")));
+    places
 }
 
 fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
@@ -522,7 +532,39 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (i, o) = (d.path().join("in.wma"), d.path().join("out.wav"));
         std::fs::write(&i, b"not really a wma file").unwrap();
-        assert!(matches!(to_16k_wav(&i, &o, None, &mut |_| true), Err(MediaError::NeedsFfmpeg(_))));
+        let e = to_16k_wav(&i, &o, None, &mut |_| true).unwrap_err();
+        assert!(matches!(e, MediaError::NeedsFfmpeg(_)));
+        // The message says how to get FFmpeg, not only that it is missing.
+        let m = e.to_string();
+        assert!(m.contains("winget install Gyan.FFmpeg") && m.contains("Settings"), "{m}");
+    }
+
+    #[test]
+    fn ffmpeg_is_looked_for_where_winget_puts_it() {
+        let env = |k: &str| -> Option<std::ffi::OsString> {
+            match k {
+                "PATH" => Some(r"C:\Tools;C:\Other".into()),
+                "LOCALAPPDATA" => Some(r"C:\Users\A\AppData\Local".into()),
+                "ProgramFiles" => Some(r"C:\Program Files".into()),
+                _ => None,
+            }
+        };
+        let places = ffmpeg_places(&env, Some(Path::new(r"C:\App")));
+        let want: Vec<PathBuf> = [
+            r"C:\App\ffmpeg.exe",
+            r"C:\Tools\ffmpeg.exe",
+            r"C:\Other\ffmpeg.exe",
+            r"C:\Users\A\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe",
+            r"C:\Program Files\WinGet\Links\ffmpeg.exe",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(places, want);
+        // PRISM_FFMPEG comes first; with nothing set, only the program's own folder is left.
+        let first = ffmpeg_places(&|k| (k == "PRISM_FFMPEG").then(|| r"D:\ff\ffmpeg.exe".into()), None);
+        assert_eq!(first, vec![PathBuf::from(r"D:\ff\ffmpeg.exe")]);
+        assert!(ffmpeg_places(&|_| None, None).is_empty());
     }
 
     /// The other formats, made from a tone by the FFmpeg on this computer if there is one (skipped otherwise).

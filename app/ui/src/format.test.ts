@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { duration, errorText, hms, languageCode, modelsProblem, progressText, sentence } from './format';
+import { duration, errorText, FFMPEG_HOW, hms, languageCode, modelsProblem, oneAtATime, progressText, sentence } from './format';
 
 test('hms', () => {
   assert.equal(hms(0), '00:00:00');
@@ -64,4 +64,40 @@ test('modelsProblem says which model file is wrong', () => {
     String.raw`A model file is the wrong size or damaged: C:\models\tokens.txt is 4 bytes; it should be 2.`,
   );
   assert.match(modelsProblem({ installed: false, message: ' ' }) ?? '', /download or import the models again/);
+});
+
+test('the focus re-check runs once at a time and again after', async () => {
+  // The window's focus can fire several times in a row; each check must finish before the next one starts.
+  let calls = 0;
+  let finish: () => void = () => {};
+  const recheck = oneAtATime(() => {
+    calls++;
+    return new Promise<void>((r) => (finish = r));
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  recheck();
+  recheck();
+  await settle();
+  assert.equal(calls, 1, 'a second focus while the check runs is dropped');
+  finish();
+  await settle();
+  recheck();
+  await settle();
+  assert.equal(calls, 2, 'the next focus after it finished checks again');
+  // A check that fails does not block the ones after it.
+  const failing = oneAtATime(() => {
+    calls++;
+    return Promise.reject(new Error('folder unreadable'));
+  });
+  failing();
+  await settle();
+  failing();
+  await settle();
+  assert.equal(calls, 4);
+});
+
+test('the FFmpeg hint says what works without it and how to get it', () => {
+  assert.match(FFMPEG_HOW, /WAV, MP3, M4A, FLAC and OGG still import/);
+  assert.match(FFMPEG_HOW, /winget install Gyan\.FFmpeg/);
+  assert.match(FFMPEG_HOW, /choose its ffmpeg\.exe here/);
 });

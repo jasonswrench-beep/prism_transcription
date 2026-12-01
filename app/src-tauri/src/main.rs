@@ -334,6 +334,13 @@ fn models_status() -> ModelStatus {
     }
 }
 
+/// The FFmpeg program the app would use now (the one set in Settings, else one it finds), whether or not a project
+/// is open. Looked for afresh on each call, so one installed while the app runs shows up when the window regains focus.
+#[tauri::command]
+fn ffmpeg_found() -> Option<String> {
+    Settings::load().ffmpeg().map(|f| f.display().to_string())
+}
+
 #[derive(Clone, Serialize)]
 struct InstallEvent {
     progress: Option<install::InstallProgress>,
@@ -1031,6 +1038,7 @@ fn main() {
             transcript,
             export,
             models_status,
+            ffmpeg_found,
             models_install,
             models_import_zip,
             settings_get,
