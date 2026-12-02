@@ -4,18 +4,16 @@ The first release is 0.1.0-alpha.1. With a pre-release suffix it is shown in Pri
 (0.1.0) is shown as stable. Everything below that leaves this repository waits for the maintainer's go-ahead.
 
 **Done for 0.1.0-alpha.1 (2026-11-17):** licences accepted, commit `2e10a80` tagged and built signed, the repository
-made public, and the release published as a pre-release:
-https://github.com/jasonswrench-beep/prism_transcription/releases/tag/v0.1.0-alpha.1 (setup 13,095,256 bytes,
+made public, and the release published as a pre-release, tag `v0.1.0-alpha.1` (setup 13,095,256 bytes,
 SHA-256 `cf695b844d0e642ac59072eecd5709c5458e19ab282e2df43a1c1991c8a2c797`).
 
 **Done for 0.1.0-alpha.2 (2026-11-18):** commit `8c0ee05` tagged and built signed with `-Updates` (update key
-`4DB2DDFC6F5A6279`), published as a pre-release:
-https://github.com/jasonswrench-beep/prism_transcription/releases/tag/v0.1.0-alpha.2 (setup 13,602,976 bytes, SHA-256
+`4DB2DDFC6F5A6279`), published as a pre-release, tag `v0.1.0-alpha.2` (setup 13,602,976 bytes, SHA-256
 `47732b62c6ea8aca679c312e01e388b835f3dd8d15a2ad5b226cd2d5051f2e71`), and the `update-feed` release made, holding its
 `latest.json`. The first version Check for updates can update from.
 
 **Done for 0.1.0-alpha.3 (2026-11-24):** commit `2c1a06d` tagged and built signed with `-Updates`, published as a
-pre-release: https://github.com/jasonswrench-beep/prism_transcription/releases/tag/v0.1.0-alpha.3 (setup 13,616,344
+pre-release, tag `v0.1.0-alpha.3` (setup 13,616,344
 bytes, SHA-256 `72b7d82966677353ff8057c03ab129d953250d972ddcdb8fe9a7e484c5ef910e`), and its `latest.json` put in
 `update-feed`: the first update Check for updates can offer.
 
@@ -24,6 +22,11 @@ bytes, SHA-256 `72b7d82966677353ff8057c03ab129d953250d972ddcdb8fe9a7e484c5ef910e
 marked latest: https://github.com/jasonswrench-beep/prism_transcription/releases/tag/v1.0.0 (setup 13,658,000 bytes,
 SHA-256 `eaf9f6cf5fadf3e2041660b3c37209112043feb7c931ba76c7850e73486b029a`), and its `latest.json` put in
 `update-feed`, so alpha 2 and alpha 3 are offered it. No FFmpeg is shipped; the app guides the person to install it.
+
+**Alpha release pages removed (2026-12-01):** the GitHub release pages for 0.1.0-alpha.1, alpha.2 and alpha.3, with
+their setup files, were deleted, so 1.0.0 is the only download. Their tags are kept and never move, so each alpha's
+commit can still be found; the sizes and SHA-256 above identify the setups people downloaded. The `update-feed`
+release is unchanged and offers 1.0.0.
 
 **Still to do:** the Prism Hub entry (step 6) and the PrismQDA item (step 7).
 
