@@ -40,7 +40,7 @@ import {
   type TrackMode,
   type NotLinked,
 } from './api';
-import { duration, FFMPEG_HOW, hms, LOW_CONFIDENCE, oneAtATime, progressText, errorText, languageCode, modelsProblem, sentence } from './format';
+import { duration, FFMPEG_HOW, hms, IS_MAC, LOW_CONFIDENCE, oneAtATime, progressText, errorText, languageCode, modelsProblem, sentence } from './format';
 import { Editor } from './editor/Editor';
 import { DeidView } from './deid';
 import { PrivacyDialog, UnlockPanel } from './privacy';
@@ -1008,7 +1008,11 @@ function SettingsDialog(props: {
               </span>
               <Button
                 onPress={async () => {
-                  const f = await open({ title: 'Find the FFmpeg program (ffmpeg.exe)', filters: [{ name: 'Program', extensions: ['exe'] }] });
+                  const f = await open(
+                    IS_MAC
+                      ? { title: 'Find the FFmpeg program (ffmpeg)' }
+                      : { title: 'Find the FFmpeg program (ffmpeg.exe)', filters: [{ name: 'Program', extensions: ['exe'] }] },
+                  );
                   if (typeof f === 'string') setS({ ...s, ffmpeg: f });
                 }}
                 aria-label="Choose the FFmpeg program"

@@ -332,7 +332,7 @@ export interface UpdateState {
   version: string;
   set_up: boolean;
   host: string;
-  blocked: 'not_set_up' | 'offline' | null;
+  blocked: 'mac' | 'not_set_up' | 'offline' | null;
 }
 
 export type UpdateFound = { available: false } | { available: true; version: string; notes: string; date: string };

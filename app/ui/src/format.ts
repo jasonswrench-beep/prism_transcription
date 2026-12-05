@@ -52,9 +52,14 @@ export function modelsProblem(m: { installed: boolean; message: string } | null)
 
 /** How to get FFmpeg, said beside "not found": what still works without it, and the two ways to get it. The person
  * installs it themselves; Prism Transcribe ships none. */
+/** True in the Mac version (its webview says so in the user agent). */
+export const IS_MAC = typeof navigator !== 'undefined' && /Macintosh|Mac OS X/.test(navigator.userAgent);
+
 export const FFMPEG_HOW =
   'Without FFmpeg, WAV, MP3, M4A, FLAC and OGG still import. For video, WMA, Opus and other formats, install FFmpeg, a free program: ' +
-  'type winget install Gyan.FFmpeg in a terminal, or download a Windows build linked from ffmpeg.org and choose its ffmpeg.exe here. ' +
+  (IS_MAC
+    ? 'with Homebrew, type brew install ffmpeg in Terminal, or download a Mac build linked from ffmpeg.org and choose its ffmpeg program here. '
+    : 'type winget install Gyan.FFmpeg in a terminal, or download a Windows build linked from ffmpeg.org and choose its ffmpeg.exe here. ') +
   'Prism Transcribe looks again each time its window comes back into focus.';
 
 /** Wrap a check so it runs once at a time: a call while one is still running is dropped, not queued. Used for the

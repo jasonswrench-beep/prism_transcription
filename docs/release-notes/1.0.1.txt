@@ -1,0 +1,5 @@
+Prism Transcribe 1.0.1 adds a Mac version for Apple silicon Macs, signed and notarized by Apple, so it opens without a warning. It needs macOS 11 or later. Nothing changes in the Windows version.
+
+On the Mac, settings are kept in your Library's Application Support folder, and the speech models in Application Support/OpenStage/shared-models/speech. FFmpeg is found where Homebrew installs it (brew install ffmpeg), or you can choose it in Settings. The Mac version does not update itself yet: Settings says so, and new versions are on the project's releases page. The GPU Voice Pack is for Windows with an NVIDIA graphics card only.
+
+Keep your original recordings, and check transcripts against them before relying on them.

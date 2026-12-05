@@ -69,8 +69,17 @@ pub fn default_model_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("PRISM_SPEECH_MODELS") {
         return PathBuf::from(p);
     }
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(mac_support_dir).unwrap_or_else(|| PathBuf::from("."));
     base.join("OpenStage").join("shared-models").join("speech")
+}
+
+/// `~/Library/Application Support` on a Mac, which has no `%LOCALAPPDATA%`.
+fn mac_support_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+    } else {
+        None
+    }
 }
 
 /// Check that every file of a pack is there with the right size; with `hash`, also the SHA-256 (slower: the

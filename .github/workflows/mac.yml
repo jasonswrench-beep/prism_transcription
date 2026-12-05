@@ -1,0 +1,239 @@
+# Builds the Mac installer (.dmg) for Apple silicon Macs on a GitHub Mac runner,
+# signed with the Developer ID certificate and notarized by Apple.
+#
+# It always builds a release tag, never a loose commit, so each installer
+# matches a tagged version exactly. Two ways to start it:
+#   - Push a tag such as v1.0.1: the build starts on its own.
+#   - Actions -> Mac installer -> Run workflow, and type an existing tag.
+#
+# Two jobs, so the project's own code never runs with write access:
+#   build    checks out the tag, builds, signs and notarizes the .dmg, checks
+#            the result, and keeps it on the run's page. Read-only access.
+#   release  runs none of the project's code. It attaches the .dmg (and its
+#            SHA-256) to the tag's release, making a draft release if there
+#            is none. It only ever adds to a draft: a published release is
+#            left as it is, and nothing here publishes one.
+#
+# Repository secrets (Settings -> Secrets and variables -> Actions):
+#   APPLE_CERTIFICATE           the Developer ID Application certificate, .p12 in base64
+#   APPLE_CERTIFICATE_PASSWORD  the password chosen when exporting that .p12
+#   APPLE_ID                    the Apple account email
+#   APPLE_PASSWORD              an app-specific password for that account
+# The signing identity and the team ID are read from the certificate itself.
+#
+# Actions are pinned to full commit SHAs; the version is in the comment.
+name: Mac installer
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build, for example v1.0.1"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+
+jobs:
+  build:
+    runs-on: macos-latest # an Apple silicon runner
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    outputs:
+      dmg: ${{ steps.dmg.outputs.name }}
+    steps:
+      - name: Check the tag
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Not a release tag: $TAG (expected vX.Y.Z)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Check the version matches the tag
+        run: |
+          v="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [ "v$v" != "$TAG" ]; then
+            echo "::error::Cargo.toml says version $v, but the tag is $TAG"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin
+
+      - name: Interface libraries
+        working-directory: app/ui
+        run: npm ci --no-audit --no-fund
+
+      # The engine crates, the window and the interface.
+      - name: Tests
+        run: |
+          cargo test --workspace --locked # debug: some tests find the repository's own folders only in a debug build
+          (cd app/ui && npm test)
+
+      - name: Interface
+        working-directory: app/ui
+        run: npm run build
+
+      # The signing identity ("Developer ID Application: Name (TEAMID)") and the
+      # team ID are read from the certificate in a throwaway keychain, which is
+      # deleted at once. The Tauri build then imports the certificate itself.
+      #
+      # A .p12 exported by OpenSSL 3 uses encryption the Mac keychain cannot
+      # read ("MAC verification failed"). If OpenSSL opens it with the
+      # password, it is re-packed with the older algorithms for this run only;
+      # if OpenSSL cannot open it either, the password secret is wrong.
+      # The certificate the build uses is kept in $RUNNER_TEMP/sign.p12 and
+      # deleted by the last step; it never goes into the job's environment file.
+      - name: Read the signing identity from the certificate
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_CERTIFICATE_PASSWORD" ]; then
+            echo "::error::The APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD secrets are needed to sign."
+            exit 1
+          fi
+          umask 077
+          p12="$RUNNER_TEMP/sign.p12"
+          pem="$RUNNER_TEMP/cert.pem"
+          kc="$RUNNER_TEMP/identity-probe.keychain-db"
+          kcpw="$(uuidgen)"
+          trap 'security delete-keychain "$kc" 2>/dev/null || true; rm -f "$pem"' EXIT
+          printf '%s' "$APPLE_CERTIFICATE" | tr -d ' \r\n' | base64 --decode > "$p12"
+          echo "The certificate secret decodes to $(wc -c < "$p12" | tr -d ' ') bytes."
+          ossl=/opt/homebrew/opt/openssl@3/bin/openssl
+          [ -x "$ossl" ] || ossl="$(command -v openssl)"
+          security create-keychain -p "$kcpw" "$kc"
+          if ! security import "$p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null; then
+            if ! "$ossl" pkcs12 -in "$p12" -passin env:APPLE_CERTIFICATE_PASSWORD -noout 2>/dev/null; then
+              echo "::error::Neither the Mac keychain nor OpenSSL can open the certificate with APPLE_CERTIFICATE_PASSWORD. The password secret is wrong, or APPLE_CERTIFICATE is not the base64 of the .p12."
+              exit 1
+            fi
+            echo "The .p12 uses encryption the Mac keychain cannot read; re-packing it with the older algorithms for this run."
+            "$ossl" pkcs12 -in "$p12" -passin env:APPLE_CERTIFICATE_PASSWORD -nodes -out "$pem" 2>/dev/null
+            "$ossl" pkcs12 -export -legacy -in "$pem" -passout env:APPLE_CERTIFICATE_PASSWORD -out "$p12"
+            rm -f "$pem"
+            security import "$p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+          fi
+          identity="$(security find-identity -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | head -1)"
+          if [ -z "$identity" ]; then
+            echo "::error::The certificate is not a Developer ID Application certificate with its private key; it cannot sign for notarization."
+            security find-identity -p codesigning "$kc" || true
+            exit 1
+          fi
+          team="$(printf '%s' "$identity" | sed -n 's/.*(\([A-Z0-9]\{10\}\))$/\1/p')"
+          if [ -z "$team" ]; then
+            echo "::error::No team ID found in the signing identity: $identity"
+            exit 1
+          fi
+          echo "Signing as: $identity"
+          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "APPLE_TEAM_ID=$team" >> "$GITHUB_ENV"
+
+      # The Tauri build signs the app with the hardened runtime, sends it to
+      # Apple's notary service, waits for the answer and staples the ticket.
+      # Only the local (locked) Tauri CLI is used.
+      - name: Build, sign and notarize
+        working-directory: app/src-tauri
+        env:
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: |
+          APPLE_CERTIFICATE="$(base64 -i "$RUNNER_TEMP/sign.p12" | tr -d '\n')"
+          echo "::add-mask::$APPLE_CERTIFICATE"
+          export APPLE_CERTIFICATE
+          ../ui/node_modules/.bin/tauri build --target aarch64-apple-darwin --bundles app,dmg
+
+      - name: Check the signature and the notarization
+        run: |
+          app="$(ls -d app/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app | head -1)"
+          dmg="$(ls app/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg | head -1)"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -E '^(Authority|TeamIdentifier|Runtime Version|flags)'
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+          # The app inside the .dmg must be the signed, stapled one.
+          mnt="$(mktemp -d)"
+          # The .dmg shows the licence (bundle.licenseFile) as an agreement before it opens; "yes" agrees to it here.
+          yes | hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null
+          inner="$(ls -d "$mnt"/*.app | head -1)"
+          ok=0
+          codesign --verify --deep --strict "$inner" && xcrun stapler validate "$inner" && ok=1
+          hdiutil detach "$mnt" >/dev/null
+          [ "$ok" = 1 ] || { echo "::error::The app inside the .dmg is not signed and stapled."; exit 1; }
+
+      # Named Prism-Transcribe-<version>-mac-apple-silicon.dmg
+      - name: Name the .dmg
+        id: dmg
+        run: |
+          name="Prism-Transcribe-${TAG#v}-mac-apple-silicon.dmg"
+          mkdir -p out
+          cp app/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "out/$name"
+          (cd out && shasum -a 256 "$name" > "$name.sha256")
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "SHA-256: \`$(cut -d' ' -f1 "out/$name.sha256")\`  $name" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.dmg.outputs.name }}
+          path: out/
+          if-no-files-found: error
+
+      - name: Remove the certificate copy
+        if: always()
+        run: rm -f "$RUNNER_TEMP/sign.p12" "$RUNNER_TEMP/cert.pem"
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to attach the .dmg to the release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DMG: ${{ needs.build.outputs.dmg }}
+    steps:
+      - name: Check the tag
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Not a release tag: $TAG (expected vX.Y.Z)"
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.build.outputs.dmg }}
+          path: out
+
+      - name: Attach to the draft release
+        run: |
+          sha="$(cut -d' ' -f1 "out/$DMG.sha256")"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            printf '%s\n\n%s\n' \
+              "Draft made by the Mac installer build. Add the notes and the Windows files, then publish." \
+              "SHA-256 of $DMG: \`$sha\`" > notes.md
+            gh release create "$TAG" --draft --verify-tag \
+              --title "Prism Transcribe ${TAG#v}" --notes-file notes.md
+          fi
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
+            echo "::error::The $TAG release is already published; not changing its files. The .dmg is on this run's page."
+            exit 1
+          fi
+          gh release upload "$TAG" "out/$DMG" "out/$DMG.sha256" --clobber

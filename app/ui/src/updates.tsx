@@ -56,7 +56,9 @@ export function UpdatesCard() {
     }
   };
   const blockedWords =
-    state.blocked === 'not_set_up'
+    state.blocked === 'mac'
+      ? 'The Mac version does not update itself yet. Download newer versions from the project page.'
+      : state.blocked === 'not_set_up'
       ? 'This version is not set up to check for updates. Prism Hub installs newer versions, or download one from the project page.'
       : state.blocked === 'offline'
         ? 'Offline is on, so Prism Transcribe does not check. Turn Offline off to check.'

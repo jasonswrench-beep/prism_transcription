@@ -455,7 +455,7 @@ fn editor_info(state: State<AppState>, id: String) -> Res<EditorInfo> {
     // A version number in the address, so a different project's F001 is never served from the player's cache.
     let stamp = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
     Ok(EditorInfo {
-        url: format!("http://media.localhost/{id}?v={stamp}"),
+        url: format!("{}/{id}?v={stamp}", media_protocol::base()),
         playback_copy: copy,
         has_video: m.has_video && !copy,
         duration: m.duration,

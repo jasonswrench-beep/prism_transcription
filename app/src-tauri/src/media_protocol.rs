@@ -1,5 +1,5 @@
 //! The `media` protocol: the editor's audio and video element reads the open project's recordings from
-//! `http://media.localhost/<media id>`. Only files of the open project are served, in byte ranges so the player can
+//! `http://media.localhost/<media id>` (`media://localhost/<media id>` on a Mac). Only files of the open project are served, in byte ranges so the player can
 //! seek, with a CORS header so the volume boost (Web Audio) may read the samples: for the app's own page only.
 
 use std::io::{Read, Seek, SeekFrom};
@@ -12,8 +12,20 @@ const MAX_CHUNK: u64 = 4 * 1024 * 1024;
 pub fn allowed_origin() -> &'static str {
     if tauri::is_dev() {
         "http://localhost:5291"
+    } else if cfg!(target_os = "macos") {
+        "tauri://localhost"
     } else {
         "http://tauri.localhost"
+    }
+}
+
+/// Where the `media` protocol is reached: Windows' webview takes custom protocols as `http://<name>.localhost`, the
+/// Mac's as `<name>://localhost`.
+pub fn base() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "media://localhost"
+    } else {
+        "http://media.localhost"
     }
 }
 

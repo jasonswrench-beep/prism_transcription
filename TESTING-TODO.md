@@ -3,6 +3,19 @@
 Things the build sessions could not check themselves. Newest phase first. When one is done, delete it and note the
 result in the matching results file.
 
+## 1.0.1: the Mac version (2026-12-05)
+
+Built, signed and notarized on GitHub's Mac runner; no person has opened it on a Mac yet.
+
+- [ ] Open the .dmg, drag Prism Transcribe to Applications and open it: no warning should appear.
+- [ ] Download the speech models, import a WAV and an MP3, and transcribe them. Check that the editor plays the
+  recording, seeks, and that the volume boost works (the `media://localhost` address on the Mac).
+- [ ] With FFmpeg from Homebrew (`brew install ffmpeg`), import a video; Settings should show it found. Without it, the
+  message should say `brew install ffmpeg`. Choose the program in Settings with the file picker.
+- [ ] Settings › Updates should say the Mac version does not update itself.
+- [ ] Spelling: the Mac version has no spell checker (the Windows one is not there); check that nothing breaks.
+- [ ] Send a transcript to PrismQDA on the same Mac.
+
 ## Why the speech models are "not installed" (2026-12-01)
 
 Alpha 3 said "Speech models not installed" with no reason, once while all six files were in place: that window had

@@ -126,6 +126,11 @@ fn other_places_that_are_not_plain_are_refused() {
     project(&dir);
     std::fs::write(d.path().join("outside.wav"), b"RIFF").unwrap();
     for source in ["../outside.wav", r"..\outside.wav", "media/../../outside.wav", "media/.. /../outside.wav", "media/.../outside.wav", "C:outside.wav", r"\outside.wav", "/outside.wav", "", "media/a.wav:stream", r"C:\\server\share\a.wav", r"C:\a.wav:stream", "http://127.0.0.1/a.wav", "file://localhost/a.wav", "a\nb.wav"] {
+        // On a Mac, "/outside.wav" is a full path on this computer, which waits for the person's agreement instead
+        // (a_place_on_this_computer_waits_for_the_person_once); on Windows it has no drive and is refused.
+        if cfg!(not(windows)) && source == "/outside.wav" {
+            continue;
+        }
         rewrite(&dir, |v| v["files"][0]["source"] = source.into());
         let p = Project::open(&dir).unwrap();
         assert_eq!(p.not_linked().first().map(|n| n.1), Some(NotLinked::Network), "{source:?}");

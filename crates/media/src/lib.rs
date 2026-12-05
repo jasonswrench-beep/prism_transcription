@@ -4,7 +4,7 @@
 //! AVI, WEBM, MOV and MP4 that symphonia cannot read) go through FFmpeg as a **separate program**, never linked:
 //! the spec plans an LGPL-only build shipped beside the app. Until that is settled (TESTING-TODO.md), the app uses
 //! an `ffmpeg.exe` it finds: the path in `PRISM_FFMPEG`, one beside the program, one on the PATH, or one winget
-//! installed. For 1.0 the app guides the person to install FFmpeg themselves and ships none.
+//! installed (on a Mac, `ffmpeg` in the same places, then where Homebrew puts it). For 1.0 the app guides the person to install FFmpeg themselves and ships none.
 //!
 //! The original is only read. Playback uses the original; the 16 kHz copy lives in the project's `temp` folder.
 
@@ -28,7 +28,8 @@ pub enum MediaError {
     #[error("{0}")]
     Io(#[from] std::io::Error),
     /// The detail (the decoder's own words) is kept for the log, not shown: it is jargon to a reader.
-    #[error("this file needs FFmpeg, a free program that reads video and other formats, and none was found on this computer (or the file is damaged). To get FFmpeg, type winget install Gyan.FFmpeg in a terminal, or choose an ffmpeg.exe in Settings; then try again")]
+    #[cfg_attr(not(target_os = "macos"), error("this file needs FFmpeg, a free program that reads video and other formats, and none was found on this computer (or the file is damaged). To get FFmpeg, type winget install Gyan.FFmpeg in a terminal, or choose an ffmpeg.exe in Settings; then try again"))]
+    #[cfg_attr(target_os = "macos", error("this file needs FFmpeg, a free program that reads video and other formats, and none was found on this computer (or the file is damaged). To get FFmpeg with Homebrew, type brew install ffmpeg in Terminal, or choose the ffmpeg program in Settings; then try again"))]
     NeedsFfmpeg(String),
     #[error("this file could not be read as audio, even with FFmpeg: it may be damaged, or not a recording")]
     Ffmpeg(String),
@@ -224,6 +225,7 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
 /// Every place [`find_ffmpeg`] looks, in order. The PATH is the one this program started with, so a new install
 /// (`winget install Gyan.FFmpeg` adds itself to the PATH) is not on it until a restart; winget's own folders of
 /// program links, for this user and for every user, are therefore looked in by name.
+#[cfg(not(target_os = "macos"))]
 fn ffmpeg_places(env: &dyn Fn(&str) -> Option<std::ffi::OsString>, exe_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut places: Vec<PathBuf> = env("PRISM_FFMPEG").map(PathBuf::from).into_iter().collect();
     places.extend(exe_dir.map(|d| d.join("ffmpeg.exe")));
@@ -232,6 +234,19 @@ fn ffmpeg_places(env: &dyn Fn(&str) -> Option<std::ffi::OsString>, exe_dir: Opti
     }
     places.extend(env("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"Microsoft\WinGet\Links\ffmpeg.exe")));
     places.extend(env("ProgramFiles").map(|d| PathBuf::from(d).join(r"WinGet\Links\ffmpeg.exe")));
+    places
+}
+
+/// On a Mac: `PRISM_FFMPEG`, beside the program, on the PATH, then Homebrew's two folders (a program opened from the
+/// Finder does not get the PATH a terminal has, so Homebrew's are looked in by name).
+#[cfg(target_os = "macos")]
+fn ffmpeg_places(env: &dyn Fn(&str) -> Option<std::ffi::OsString>, exe_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut places: Vec<PathBuf> = env("PRISM_FFMPEG").map(PathBuf::from).into_iter().collect();
+    places.extend(exe_dir.map(|d| d.join("ffmpeg")));
+    if let Some(path) = env("PATH") {
+        places.extend(std::env::split_paths(&path).map(|d| d.join("ffmpeg")));
+    }
+    places.extend(["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].map(PathBuf::from));
     places
 }
 
@@ -536,10 +551,12 @@ mod tests {
         assert!(matches!(e, MediaError::NeedsFfmpeg(_)));
         // The message says how to get FFmpeg, not only that it is missing.
         let m = e.to_string();
-        assert!(m.contains("winget install Gyan.FFmpeg") && m.contains("Settings"), "{m}");
+        let how = if cfg!(target_os = "macos") { "brew install ffmpeg" } else { "winget install Gyan.FFmpeg" };
+        assert!(m.contains(how) && m.contains("Settings"), "{m}");
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn ffmpeg_is_looked_for_where_winget_puts_it() {
         let env = |k: &str| -> Option<std::ffi::OsString> {
             match k {

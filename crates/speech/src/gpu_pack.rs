@@ -280,6 +280,7 @@ mod tests {
         assert!(whisper_can_use(&program));
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_pack_folder_comes_first_on_the_path() {
         let pack = GpuPack { folder: "C:\\P".into(), version: "1.0.0".into(), dll_dirs: vec!["C:\\P".into(), "C:\\P\\bin".into()] };

@@ -71,3 +71,9 @@ install the earlier setup by hand.
 ## What it does not do
 
 No automatic checks, no downloads without a go-ahead, no telemetry, no account, and no check while Offline is on.
+
+## The Mac version
+
+The feed has only the Windows setup, so the Mac version never checks: `updates::blocked` answers `Mac` first, and
+Settings says new versions are on the releases page. The Mac .dmg is built by `.github/workflows/mac.yml` and attached
+to the release's draft.

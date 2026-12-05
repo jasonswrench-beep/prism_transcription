@@ -105,10 +105,22 @@ pub fn default_hotkeys() -> std::collections::BTreeMap<String, String> {
     .collect()
 }
 
+/// The folder each user's app settings go in: `%APPDATA%` on Windows (or wherever `APPDATA` points, as the tests set
+/// it), `~/Library/Application Support` on a Mac.
+fn app_data_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("APPDATA") {
+        return PathBuf::from(p);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join("Library").join("Application Support");
+    }
+    PathBuf::from(".")
+}
+
 impl Settings {
     pub fn path() -> PathBuf {
-        let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        base.join("Prism Transcribe").join("settings.json")
+        app_data_dir().join("Prism Transcribe").join("settings.json")
     }
 
     pub fn load() -> Settings {

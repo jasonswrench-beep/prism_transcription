@@ -49,6 +49,8 @@ impl Feed {
 /// Why an update cannot be checked or installed now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Blocked {
+    /// The Mac version: the update feed has only the Windows setup.
+    Mac,
     NotSetUp,
     Offline,
     /// A transcription or a model download is running; the installer would stop it.
@@ -58,6 +60,7 @@ pub enum Blocked {
 impl Blocked {
     fn code(self) -> &'static str {
         match self {
+            Blocked::Mac => "mac",
             Blocked::NotSetUp => "not_set_up",
             Blocked::Offline => "offline",
             Blocked::Busy => "busy",
@@ -66,6 +69,7 @@ impl Blocked {
 
     fn words(self) -> &'static str {
         match self {
+            Blocked::Mac => "the Mac version of Prism Transcribe does not update itself; new versions are on the project's releases page",
             Blocked::NotSetUp => "this version of Prism Transcribe is not set up to check for updates",
             Blocked::Offline => "Offline is on in Settings, so Prism Transcribe does not connect to anything",
             Blocked::Busy => "a transcription or a model download is running; pause the queue or wait for it to end, then install",
@@ -74,7 +78,9 @@ impl Blocked {
 }
 
 pub fn blocked(feed: &Feed, offline: bool) -> Option<Blocked> {
-    if !feed.is_set_up() {
+    if cfg!(target_os = "macos") {
+        Some(Blocked::Mac)
+    } else if !feed.is_set_up() {
         Some(Blocked::NotSetUp)
     } else if offline {
         Some(Blocked::Offline)
@@ -187,7 +193,19 @@ fn base64_text(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-#[cfg(test)]
+/// On a Mac nothing is asked: the feed has no Mac version.
+#[cfg(all(test, target_os = "macos"))]
+mod mac_tests {
+    use super::*;
+
+    #[test]
+    fn the_mac_version_never_checks() {
+        assert_eq!(blocked(&Feed::built_in(), false), Some(Blocked::Mac));
+    }
+}
+
+// The feed, signature and installer tests: Windows only, as the feed is.
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
