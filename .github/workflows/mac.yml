@@ -163,8 +163,8 @@ jobs:
 
       - name: Check the signature and the notarization
         run: |
-          app="$(ls -d app/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app | head -1)"
-          dmg="$(ls app/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg | head -1)"
+          app="$(ls -d target/aarch64-apple-darwin/release/bundle/macos/*.app | head -1)"
+          dmg="$(ls target/aarch64-apple-darwin/release/bundle/dmg/*.dmg | head -1)"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv --verbose=2 "$app" 2>&1 | grep -E '^(Authority|TeamIdentifier|Runtime Version|flags)'
           xcrun stapler validate "$app"
@@ -185,7 +185,7 @@ jobs:
         run: |
           name="Prism-Transcribe-${TAG#v}-mac-apple-silicon.dmg"
           mkdir -p out
-          cp app/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "out/$name"
+          cp target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "out/$name"
           (cd out && shasum -a 256 "$name" > "$name.sha256")
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "SHA-256: \`$(cut -d' ' -f1 "out/$name.sha256")\`  $name" >> "$GITHUB_STEP_SUMMARY"
