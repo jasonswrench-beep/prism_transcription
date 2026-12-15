@@ -13,6 +13,10 @@
 //! geometric mean of its tokens' probabilities. Whisper's times come from its own token timestamps and are looser
 //! than Parakeet's (the spec: "the editor shows them as approximate").
 //!
+//! Whisper marks a change of voice with a dash, as subtitles do; those dashes are left out. Now and then it writes a
+//! whole stretch in lower case with no punctuation; such a stretch is recognized once more with a punctuated stretch
+//! of the same recording as its prompt, which brings the sentences back.
+//!
 //! Whisper can write text over long silences. Only the speech the voice detector found is ever given to it, and
 //! the job drops any word that falls outside detected speech ([`crate::job::JobOptions::drop_outside_speech`]).
 
@@ -58,6 +62,28 @@ pub struct WhisperCli {
     work: PathBuf,
     /// The GPU Voice Pack, when whisper-cli should load NVIDIA's runtime from it ([`crate::gpu_pack`]).
     gpu: Option<crate::gpu_pack::GpuPack>,
+    /// The end of the last stretch that came back in sentences: the prompt for one that does not.
+    sentences: std::sync::Mutex<Option<String>>,
+}
+
+/// A prompt for another stretch: the last sentences of `words`, up to 200 characters; none when they are not in
+/// sentences.
+fn prompt_from(words: &[Word]) -> Option<String> {
+    if !in_sentences(words) {
+        return None;
+    }
+    let mut from = words.len();
+    let mut len = 0;
+    while from > 0 && len + words[from - 1].text.len() < 200 {
+        from -= 1;
+        len += words[from].text.len() + 1;
+    }
+    Some(words[from..].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "))
+}
+
+/// Whether a stretch came back in sentences: any punctuation that ends one. A stretch of a few words is not judged.
+fn in_sentences(words: &[Word]) -> bool {
+    words.len() < 12 || words.iter().any(|w| w.text.contains(['.', '?', '!', '\u{3002}', '\u{ff1f}', '\u{ff01}', '\u{61f}', '\u{964}']))
 }
 
 impl WhisperCli {
@@ -69,7 +95,7 @@ impl WhisperCli {
         if !model.is_file() {
             return Err(SpeechError::MissingModel(model.display().to_string()));
         }
-        Ok(Self { program: program.into(), model: model.into(), threads: threads.max(1), work: work.into(), gpu: None })
+        Ok(Self { program: program.into(), model: model.into(), threads: threads.max(1), work: work.into(), gpu: None, sentences: Default::default() })
     }
 
     /// Run on the graphics card through the GPU Voice Pack: whisper-cli finds NVIDIA's runtime in the pack's folders.
@@ -84,7 +110,27 @@ impl WhisperCli {
         self.gpu.as_ref()
     }
 
+    /// Recognize the pieces, then once more any that came back without sentences.
     fn run(&self, pieces: &[(&[f32], f64)], language: Option<&str>) -> Result<Vec<Vec<Word>>> {
+        let mut all = self.run_once(pieces, language, None)?;
+        let mut kept = self.sentences.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = all.iter().filter(|w| w.len() >= 12).filter_map(|w| prompt_from(w)).next_back() {
+            *kept = Some(p);
+        }
+        let flat: Vec<usize> = (0..all.len()).filter(|&i| !in_sentences(&all[i])).collect();
+        if let (false, Some(prompt)) = (flat.is_empty(), kept.as_deref()) {
+            let again: Vec<(&[f32], f64)> = flat.iter().map(|&i| pieces[i]).collect();
+            for (i, words) in flat.into_iter().zip(self.run_once(&again, language, Some(prompt))?) {
+                // Kept only when it helped and lost nothing.
+                if in_sentences(&words) && words.len() * 10 >= all[i].len() * 9 {
+                    all[i] = words;
+                }
+            }
+        }
+        Ok(all)
+    }
+
+    fn run_once(&self, pieces: &[(&[f32], f64)], language: Option<&str>, prompt: Option<&str>) -> Result<Vec<Vec<Word>>> {
         if pieces.is_empty() {
             return Ok(Vec::new());
         }
@@ -99,6 +145,9 @@ impl WhisperCli {
             }
             let mut cmd = std::process::Command::new(&self.program);
             cmd.arg("-m").arg(&self.model).args(["-t", &self.threads.to_string(), "-l", language.unwrap_or("auto"), "-ojf", "-np"]);
+            if let Some(p) = prompt {
+                cmd.arg("--prompt").arg(p);
+            }
             for w in &wavs {
                 cmd.arg("-f").arg(w);
             }
@@ -166,8 +215,10 @@ struct Offsets {
 pub fn words_from_json(json: &str, offset: f64) -> Result<Vec<Word>> {
     let out: Out = serde_json::from_str(json).map_err(|e| SpeechError::NoResult { what: format!("whisper.cpp output ({e})") })?;
     let (mut toks, mut ts, mut du, mut lp) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for t in out.transcription.iter().flat_map(|s| &s.tokens) {
-        if t.text.starts_with("[_") || t.text.trim().is_empty() {
+    let all: Vec<&Token> = out.transcription.iter().flat_map(|s| &s.tokens).filter(|t| !t.text.starts_with("[_") && !t.text.trim().is_empty()).collect();
+    for (i, t) in all.iter().enumerate() {
+        // A dash standing alone before a word marks a change of voice, as in subtitles. (" -5" is a number.)
+        if t.text == " -" && all.get(i + 1).is_none_or(|n| !n.text.starts_with(|c: char| c.is_ascii_digit())) {
             continue;
         }
         toks.push(t.text.clone());
@@ -212,6 +263,32 @@ mod tests {
         assert!((w[0].start - 10.49).abs() < 1e-6);
         assert!((w[1].end - 10.74).abs() < 1e-6);
         assert!((w[0].confidence - 0.82).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_dash_for_a_change_of_voice_is_not_a_word() {
+        let json = r#"{"transcription":[{"tokens":[
+            {"text":" get","offsets":{"from":0,"to":100},"p":0.9},
+            {"text":" done","offsets":{"from":200,"to":300},"p":0.9},
+            {"text":".","offsets":{"from":300,"to":310},"p":0.9}]},{"tokens":[
+            {"text":" -","offsets":{"from":400,"to":410},"p":0.9},
+            {"text":" When","offsets":{"from":420,"to":500},"p":0.9},
+            {"text":" back","offsets":{"from":600,"to":650},"p":0.9},
+            {"text":"-","offsets":{"from":650,"to":660},"p":0.9},
+            {"text":"end","offsets":{"from":660,"to":700},"p":0.9}]}]}"#;
+        let w = words_from_json(json, 0.0).unwrap();
+        assert_eq!(w.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(), ["get", "done.", "When", "back-end"]);
+    }
+
+    #[test]
+    fn a_stretch_without_sentences_is_known_and_the_prompt_is_the_end_of_one_with_them() {
+        let words = |s: &str| -> Vec<Word> { s.split(' ').enumerate().map(|(i, w)| Word { text: w.into(), start: i as f64, end: i as f64 + 0.5, confidence: 1.0 }).collect() };
+        let flat = words("what made it go well two weeks ago i was given a whole feature");
+        assert!(!in_sentences(&flat) && prompt_from(&flat).is_none());
+        assert!(in_sentences(&words("yes i think so")), "too short to judge");
+        let good = words("I'm a developer on the billing team. I live in Lisbon, so I'm ahead of most of the team. My mornings are quiet.");
+        let p = prompt_from(&good).unwrap();
+        assert!(p.len() <= 200 && p.ends_with("My mornings are quiet."));
     }
 
     #[test]

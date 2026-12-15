@@ -187,6 +187,54 @@ pub fn speakers_for_words(words: &[Word], spans: &[SpeakerSpan]) -> Vec<u32> {
     out
 }
 
+fn ends_sentence(w: &Word) -> bool {
+    w.text.trim_end_matches(['"', '\'', ')', '\u{201d}', '\u{2019}']).ends_with(['.', '?', '!', '\u{2026}', '\u{3002}', '\u{ff1f}', '\u{ff01}'])
+}
+
+/// English words that lead on to another: a person who stops at one has not finished the sentence.
+const STILL_GOING: &[&str] = &["a", "an", "the", "of", "in", "at", "by", "for", "from", "with", "to", "and", "my", "our", "your", "their", "his", "every", "last", "since", "until"];
+/// Short answers that come in on somebody else's unfinished sentence.
+const ANSWERS: &[&str] = &["yes", "yeah", "yep", "no", "nope", "right", "okay", "ok", "sure", "exactly", "true", "mm", "mhm", "uh-huh", "wow", "oh"];
+
+/// Move a speaker change that cuts a sentence a word or two from its end (or its start) to the sentence's edge.
+///
+/// For a recognizer whose word times are loose (Whisper's can be most of a second out beside a pause): the last word
+/// of a question then falls in the answer's speech, and "to get things done." is split before "done.". Only a word or two
+/// at a sentence's end, or up to three at its start, ever move, and only when they carry the sentence on: they start in
+/// lower case, they follow a word no sentence stops at ("the sprint in | October."), or they are closer to the words they
+/// would join than to the ones they are with.
+pub fn changes_at_sentence_ends(words: &[Word], labels: &mut [u32]) {
+    const END: usize = 2;
+    const START: usize = 3;
+    let lower = |w: &Word| w.text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| c.is_lowercase());
+    let gap = |a: usize, b: usize| words[b].start - words[a].end;
+    let answer = |w: &Word| ANSWERS.contains(&w.text.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().as_str());
+    let unfinished = |w: &Word| lower(w) && STILL_GOING.contains(&w.text.as_str());
+    let mut i = 1;
+    while i < words.len().min(labels.len()) {
+        let (a, b) = (labels[i - 1], labels[i]);
+        if a == b || ends_sentence(&words[i - 1]) {
+            i += 1;
+            continue;
+        }
+        let run_start = (0..i).rev().take_while(|&k| labels[k] == a).last().unwrap_or(i - 1);
+        let run_end = (i..labels.len()).take_while(|&k| labels[k] == b).last().unwrap_or(i) + 1;
+        // "... to get things | done. When I'm": the end of the sentence goes back.
+        let end = (i..run_end.min(i + END)).find(|&k| ends_sentence(&words[k])).filter(|&k| k + 1 < run_end);
+        if let Some(k) = end.filter(|&k| lower(&words[i]) || (unfinished(&words[i - 1]) && !answer(&words[i])) || gap(i - 1, i) < gap(k, k + 1)) {
+            labels[i..=k].fill(a);
+            i = k + 1;
+            continue;
+        }
+        // "... mornings. Think of | a recent week": the start of the sentence goes on.
+        let start = (i.saturating_sub(START)..i).rev().find(|&k| k > run_start && ends_sentence(&words[k - 1]));
+        if let Some(k) = start.filter(|&k| lower(&words[i]) || gap(i - 1, i) < gap(k - 1, k)) {
+            labels[k..i].fill(b);
+        }
+        i += 1;
+    }
+}
+
 /// Group words into turns: a new turn wherever the speaker changes.
 pub fn turns(words: Vec<Word>, speakers: &[u32]) -> Vec<Turn> {
     let mut out: Vec<Turn> = Vec::new();
@@ -510,6 +558,27 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert_eq!(t[0].text(), "one two");
         assert_eq!(t[1].text(), "three four five");
+    }
+
+    #[test]
+    fn a_speaker_change_inside_a_sentence_goes_to_its_edge() {
+        // (text, start, end, speaker): times as Whisper gave them for a made-up interview.
+        let run = |v: &[(&str, f64, f64, u32)]| -> String {
+            let words: Vec<Word> = v.iter().map(|x| w(x.0, x.1, x.2)).collect();
+            let mut l: Vec<u32> = v.iter().map(|x| x.3).collect();
+            changes_at_sentence_ends(&words, &mut l);
+            turns(words, &l).iter().map(|t| format!("{}: {}", t.speaker, t.text())).collect::<Vec<_>>().join(" / ")
+        };
+        assert_eq!(run(&[("get", 1.0, 1.2, 0), ("things", 1.2, 1.5, 0), ("done.", 1.5, 1.9, 1), ("When", 2.3, 2.5, 1), ("I'm", 2.5, 2.6, 1)]), "0: get things done. / 1: When I'm");
+        assert_eq!(run(&[("sprint", 1.0, 1.4, 0), ("in", 1.4, 1.6, 0), ("October.", 2.1, 2.5, 1), ("How", 2.8, 2.9, 1), ("do", 2.5, 2.6, 1)]), "0: sprint in October. / 1: How do");
+        assert_eq!(run(&[("mornings.", 1.0, 1.4, 1), ("Think", 1.9, 2.0, 1), ("of", 2.0, 2.2, 1), ("a", 2.3, 2.4, 0), ("week.", 2.4, 2.6, 0)]), "1: mornings. / 0: Think of a week.");
+        // An answer that comes in on an unfinished question is left with the one who gave it.
+        assert_eq!(run(&[("to", 1.0, 1.2, 0), ("the", 1.2, 1.5, 0), ("Right.", 2.1, 2.4, 1), ("I", 2.5, 2.6, 1)]), "0: to the / 1: Right. I");
+        assert_eq!(run(&[("did", 1.0, 1.2, 0), ("you", 1.2, 1.5, 0), ("Yes.", 2.1, 2.4, 1), ("I", 2.5, 2.6, 1), ("did.", 2.6, 2.8, 1)]), "0: did you / 1: Yes. I did.");
+        // A change already at a sentence's end, and one far from any, stay.
+        assert_eq!(run(&[("Okay?", 1.0, 1.2, 0), ("yes.", 1.3, 1.5, 1), ("Fine.", 1.6, 1.8, 1)]), "0: Okay? / 1: yes. Fine.");
+        // A whole short turn is never swallowed.
+        assert_eq!(run(&[("so", 1.0, 1.2, 0), ("then", 1.2, 1.5, 0), ("yes.", 1.5, 1.7, 1), ("Right.", 2.0, 2.3, 0)]), "0: so then / 1: yes. / 0: Right.");
     }
 
     fn w(t: &str, a: f64, b: f64) -> Word {

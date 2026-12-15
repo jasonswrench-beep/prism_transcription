@@ -102,18 +102,24 @@ fn a_cancelled_or_failed_second_run_keeps_the_first_transcript_and_silence_says_
     assert_eq!(p.media(&id).unwrap().status, MediaStatus::Transcribed);
     assert_eq!(p.load_transcript(&id).unwrap().unwrap().turns, first.turns);
 
-    // A failure part way (the recording moved away after its 16 kHz copy was deleted) keeps it too, and says why.
+    // A failure part way (the file at that place is damaged now) keeps it too, and says why.
     let moved = d.path().join("moved.wav");
     std::fs::copy(fixture("two-speaker.wav"), &moved).unwrap();
     let mid = engine::import(&dir, &moved, ImportFields::default(), false, None, &mut |_| true).unwrap();
     engine::transcribe(&dir, &mid, &settings, &mut |_| true).unwrap();
-    std::fs::remove_file(&moved).unwrap();
+    std::fs::write(&moved, b"not a recording any more").unwrap();
     assert!(engine::transcribe(&dir, &mid, &settings, &mut |_| true).is_err());
     let p = Project::open(&dir).unwrap();
     let m = p.media(&mid).unwrap();
     assert_eq!(m.status, MediaStatus::Transcribed);
     assert!(m.error.as_deref().unwrap_or("").contains("earlier transcript is kept"), "{:?}", m.error);
     assert!(p.load_transcript(&mid).unwrap().is_some());
+
+    // One that is not there at all is never started, and the message says where it should be, not to install FFmpeg.
+    std::fs::remove_file(&moved).unwrap();
+    let e = engine::transcribe(&dir, &mid, &settings, &mut |_| true).unwrap_err().to_string();
+    assert!(e.contains("moved.wav") && !e.contains("FFmpeg"), "{e}");
+    assert_eq!(Project::open(&dir).unwrap().media(&mid).unwrap().status, MediaStatus::Transcribed);
 
     // Silence: no transcript, and the reason in words.
     let quiet = d.path().join("silence.wav");

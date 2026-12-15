@@ -29,11 +29,14 @@ pub struct JobOptions {
     /// Drop every word that does not touch detected speech (within 0.3 s): the guard against Whisper writing text
     /// over silence.
     pub drop_outside_speech: bool,
+    /// The recognizer's word times are loose (Whisper's): a speaker change a word or two from the end of a sentence
+    /// goes to the sentence's end ([`pipeline::changes_at_sentence_ends`]).
+    pub loose_times: bool,
 }
 
 impl Default for JobOptions {
     fn default() -> Self {
-        Self { language: None, expected_speakers: None, chunk_seconds: 30.0, regap_seconds: 1.5, label_speakers: true, batch: 1, drop_outside_speech: false }
+        Self { language: None, expected_speakers: None, chunk_seconds: 30.0, regap_seconds: 1.5, label_speakers: true, batch: 1, drop_outside_speech: false, loose_times: false }
     }
 }
 
@@ -178,7 +181,10 @@ pub fn run(
     if opts.drop_outside_speech {
         words.retain(|w| cp.speech.iter().any(|s| w.end >= s.start - 0.3 && w.start <= s.end + 0.3));
     }
-    let labels = if speaker_spans.is_empty() { vec![0; words.len()] } else { pipeline::speakers_for_words(&words, &speaker_spans) };
+    let mut labels = if speaker_spans.is_empty() { vec![0; words.len()] } else { pipeline::speakers_for_words(&words, &speaker_spans) };
+    if opts.loose_times {
+        pipeline::changes_at_sentence_ends(&words, &mut labels);
+    }
     let turns = pipeline::turns(words, &labels);
     checkpoint.clear();
     progress(Progress::Finished);

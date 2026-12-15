@@ -35,6 +35,8 @@ pub struct Doc<'a> {
     pub media: &'a MediaFile,
     pub transcript: &'a Transcript,
     pub path: Option<PathBuf>,
+    /// Put the recording itself in a .qdpx (it must be there).
+    pub pack: bool,
 }
 
 /// PrismQDA's media fingerprint: SHA-256 of the file size (8 bytes, little endian), the first MiB and the last MiB.
@@ -274,11 +276,18 @@ fn absolute_uri(p: &Path) -> String {
 }
 
 /// A REFI-QDA project. Marked `deidentified`, each recording is linked as `relative://F001.wav` (its id and file
-/// ending) instead of its absolute path, which would name its folder and file.
+/// ending) instead of its absolute path, which would name its folder and file. A recording to [`Doc::pack`] is copied
+/// into the file's `sources` and linked as `internal://`, under a name that says nothing.
 pub fn to_qdpx(project_name: &str, docs: &[Doc], deidentified: bool, app_version: &str) -> std::io::Result<Vec<u8>> {
+    Ok(write_qdpx(std::io::Cursor::new(Vec::new()), project_name, docs, deidentified, app_version)?.into_inner())
+}
+
+/// [`to_qdpx`] into `out`, so packed recordings are never held in memory.
+pub fn write_qdpx<W: Write + Seek>(out: W, project_name: &str, docs: &[Doc], deidentified: bool, app_version: &str) -> std::io::Result<W> {
     let user = guid();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut texts: Vec<(String, String)> = Vec::new();
+    let mut packed: Vec<(String, &Path)> = Vec::new();
     let mut sources = String::new();
     // Variables: role, and every attribute name used by any speaker.
     let mut var_names: Vec<String> = vec!["role".into()];
@@ -324,13 +333,22 @@ pub fn to_qdpx(project_name: &str, docs: &[Doc], deidentified: bool, app_version
             ));
             turn_sel.push((turn.speaker.clone(), gs));
         }
+        let inside = d.path.as_deref().filter(|_| d.pack).map(|p| {
+            let name = match p.extension().and_then(|e| e.to_str()) {
+                Some(e) => format!("{sguid}.{}", e.to_ascii_lowercase()),
+                None => sguid.clone(),
+            };
+            packed.push((format!("sources/{name}"), p));
+            format!("internal://{name}")
+        });
         let element = if d.media.has_video { "VideoSource" } else { "AudioSource" };
         sources.push_str(&format!(
             r#"<{element} guid="{sguid}" name="{}" path="{}" creatingUser="{user}" creationDateTime="{now}"><Transcript guid="{tguid}" name="{}" plainTextPath="internal://{tguid}.txt" creatingUser="{user}" creationDateTime="{now}">{sync}{selections}</Transcript></{element}>"#,
             x(&d.media.fields.label),
-            x(&match d.path.as_deref().filter(|_| !deidentified) {
-                Some(p) => absolute_uri(p),
-                None => format!("relative://{}", neutral_name(d.media)),
+            x(&match (inside, d.path.as_deref().filter(|_| !deidentified)) {
+                (Some(i), _) => i,
+                (None, Some(p)) => absolute_uri(p),
+                (None, None) => format!("relative://{}", neutral_name(d.media)),
             }),
             x(&format!("{} transcript", d.media.fields.label)),
         ));
@@ -362,7 +380,7 @@ pub fn to_qdpx(project_name: &str, docs: &[Doc], deidentified: bool, app_version
         x(project_name),
         x(app_version)
     );
-    let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut zw = zip::ZipWriter::new(out);
     let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zw.start_file("project.qde", o).map_err(std::io::Error::other)?;
     zw.write_all(qde.as_bytes())?;
@@ -370,7 +388,12 @@ pub fn to_qdpx(project_name: &str, docs: &[Doc], deidentified: bool, app_version
         zw.start_file(name, o).map_err(std::io::Error::other)?;
         zw.write_all(text.as_bytes())?;
     }
-    Ok(zw.finish().map_err(std::io::Error::other)?.into_inner())
+    for (name, path) in packed {
+        let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
+        zw.start_file(name, stored).map_err(std::io::Error::other)?;
+        std::io::copy(&mut std::fs::File::open(path)?, &mut zw)?;
+    }
+    zw.finish().map_err(std::io::Error::other)
 }
 
 /// A turn's text as it appears in the .qdpx plain text, for tests and readers.
@@ -426,7 +449,7 @@ mod tests {
     #[test]
     fn prismtx_holds_the_model_without_snapshots() {
         let (m, t, _tmp) = doc_parts();
-        let bytes = to_prismtx(&[Doc { media: &m, transcript: &t, path: Some(PathBuf::from(&m.source)) }], true, "0.1.0").unwrap();
+        let bytes = to_prismtx(&[Doc { media: &m, transcript: &t, path: Some(PathBuf::from(&m.source)), pack: false }], true, "0.1.0").unwrap();
         let manifest: serde_json::Value = serde_json::from_str(&read(&bytes, "manifest.json")).unwrap();
         assert_eq!(manifest["format"], PRISMTX_FORMAT);
         assert_eq!(manifest["version"], "1.0");
@@ -448,7 +471,7 @@ mod tests {
         assert!(doc["media"].get("path").is_none(), "nor its folder");
         assert!(!bytes.windows(6).any(|w| w == b"int 07"));
 
-        let plain = to_prismtx(&[Doc { media: &m, transcript: &t, path: Some(PathBuf::from(&m.source)) }], false, "0.1.0").unwrap();
+        let plain = to_prismtx(&[Doc { media: &m, transcript: &t, path: Some(PathBuf::from(&m.source)), pack: false }], false, "0.1.0").unwrap();
         let doc: serde_json::Value = serde_json::from_str(&read(&plain, "F001/document.json")).unwrap();
         assert_eq!(doc["media"]["file_name"], "int 07.wav");
         assert!(doc["media"]["path"].as_str().unwrap().ends_with("int 07.wav"));
@@ -457,16 +480,27 @@ mod tests {
     #[test]
     fn a_deidentified_qdpx_links_the_recording_without_its_path() {
         let (m, t, _tmp) = doc_parts();
-        let bytes = to_qdpx("Study A", &[Doc { media: &m, transcript: &t, path: Some(PathBuf::from(&m.source)) }], true, "0.1.0").unwrap();
+        let bytes = to_qdpx("Study A", &[Doc { media: &m, transcript: &t, path: Some(PathBuf::from(&m.source)), pack: false }], true, "0.1.0").unwrap();
         let qde = read(&bytes, "project.qde");
         assert!(qde.contains(r#"path="relative://F001.wav""#), "{qde}");
         assert!(!qde.contains("absolute://") && !qde.contains("int 07"));
     }
 
     #[test]
+    fn a_qdpx_can_carry_its_recordings() {
+        let (m, t, _tmp) = doc_parts();
+        let bytes = to_qdpx("Study A", &[Doc { media: &m, transcript: &t, path: Some(PathBuf::from(&m.source)), pack: true }], true, "0.1.0").unwrap();
+        let qde = read(&bytes, "project.qde");
+        let name = qde.split("AudioSource ").nth(1).unwrap().split("path=\"internal://").nth(1).unwrap().split('"').next().unwrap().to_string();
+        assert!(name.ends_with(".wav") && !qde.contains("int 07"), "{qde}");
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        assert_eq!(z.by_name(&format!("sources/{name}")).unwrap().size(), 3 << 20);
+    }
+
+    #[test]
     fn qdpx_follows_refi_qda() {
         let (m, t, _tmp) = doc_parts();
-        let bytes = to_qdpx("Study A", &[Doc { media: &m, transcript: &t, path: Some(PathBuf::from(&m.source)) }], false, "0.1.0").unwrap();
+        let bytes = to_qdpx("Study A", &[Doc { media: &m, transcript: &t, path: Some(PathBuf::from(&m.source)), pack: false }], false, "0.1.0").unwrap();
         let qde = read(&bytes, "project.qde");
         assert!(qde.starts_with(r#"<?xml version="1.0" encoding="utf-8"?><Project xmlns="urn:QDA-XML:project:1.0" name="Study A""#));
         assert!(qde.contains("<AudioSource ") && qde.contains("path=\"absolute://"));

@@ -33,11 +33,15 @@ export function ExportDialog(props: { files: MediaFile[] | null; projectName: st
   const [names, setNames] = useState(true);
   const [check, setCheck] = useState<ExportCheck | null>(null);
   const [deid, setDeid] = useState(false);
+  // null: not chosen, so packed unless the export is de-identified (a voice can identify a person).
+  const [packChoice, setPackChoice] = useState<boolean | null>(null);
+  const pack = packChoice ?? !deid;
   const [busy, setBusy] = useState(false);
   const files = props.files ?? [];
   const many = files.length > 1;
   useEffect(() => {
     setCheck(null);
+    setPackChoice(null);
     if (!props.files) return;
     if (props.files.length > 1) setKind((k) => (KINDS.find((x) => x.kind === k)?.many ? k : 'xlsx'));
     api
@@ -63,6 +67,7 @@ export function ExportDialog(props: { files: MediaFile[] | null; projectName: st
       line_numbers: kind === 'docx' && lines,
       clean,
       speaker_names: names,
+      pack_recordings: kind === 'qdpx' && pack,
     };
     setBusy(true);
     try {
@@ -96,6 +101,25 @@ export function ExportDialog(props: { files: MediaFile[] | null; projectName: st
           </RadioGroup>
           {many && <p className="hint">Word, text and captions hold one recording each; use each recording's Export button for those.</p>}
           {kind === 'prismtx' && <p className="hint">The transcript with its speakers as cases, their attributes and a link to the recording, for PrismQDA. PrismQDA's reader for it is on PrismQDA's development list; until then, the REFI-QDA project opens there with click-to-play.</p>}
+          {kind === 'qdpx' && (
+            <>
+              <Checkbox isSelected={pack} onChange={setPackChoice}>
+                <span className="box" aria-hidden="true" /> Put the recording{many ? 's' : ''} in the file
+              </Checkbox>
+              <p className="hint">
+                {pack
+                  ? `The file holds the recording${many ? 's' : ''} too, so it can be large, and the other program can play ${many ? 'them' : 'it'} on any computer.`
+                  : deid
+                    ? `The file says only ${files[0]?.id ?? 'F001'} and the like for a recording, so the other program cannot find ${many ? 'them' : 'it'} until you link ${many ? 'them' : 'it'} there.`
+                    : `The file says where the recording${many ? 's are' : ' is'} on this computer, and the other program plays ${many ? 'them' : 'it'} from there.`}
+              </p>
+              {pack && deid && (
+                <p className="warning" role="alert">
+                  A voice can identify a person, and names said aloud are still in the sound. Leave the recording{many ? 's' : ''} out if this file goes to anyone who may not hear {many ? 'them' : 'it'}.
+                </p>
+              )}
+            </>
+          )}
           {isText && (
             <RadioGroup value={stamps} onChange={setStamps}>
               <Label>Timestamps</Label>

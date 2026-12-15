@@ -92,9 +92,9 @@ built window. These need a person:
       the window.
 - [ ] **400 percent zoom** (Windows' display scaling, not the window's own zoom): nothing needs scrolling sideways,
       in the recordings list and in the editor.
-- [ ] **A de-identified package in PrismQDA.** Export a .qdpx marked de-identified and import it: the recording is
-      linked as `relative://F001.wav` (its id), so PrismQDA does not find it on its own. Say whether PrismQDA's
-      importer asks where it is, or whether the recording should be copied beside the package with that name.
+- [ ] **A de-identified package in PrismQDA.** Export a .qdpx marked de-identified, once with "Put the recordings in
+      the file" ticked and once without, and import both. With it, the recording plays after the import; without it,
+      it is linked as `relative://F001.wav` (its id) and PrismQDA says it could not be found.
 - [ ] **The two web view connections** to Microsoft addresses (port 443) seen once during the model download in the
       manual's test: check them on a real installation with a network monitor (Resource Monitor, Network tab). The page
       made no request of its own; they are probably the web view's own housekeeping.

@@ -72,6 +72,7 @@ button[data-hovered] { border-color: var(--accent); }
 button[data-pressed] { transform: translateY(1px); }
 button[data-disabled] { opacity: 0.5; cursor: default; }
 button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 button.quiet { border-color: transparent; background: transparent; color: var(--muted); }
 [data-focus-visible] { outline: 3px solid var(--focus); outline-offset: 2px; }
 
@@ -86,7 +87,7 @@ button.quiet { border-color: transparent; background: transparent; color: var(--
 
 .workspace { display: grid; grid-template-columns: minmax(320px, 2fr) 3fr; min-height: 0; }
 .files, .transcript { padding: 1rem; overflow: auto; min-height: 0; }
-.files { border-right: 1px solid var(--line); }
+.files { border-right: 1px solid var(--line); overflow-wrap: anywhere; }
 .section-head { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; justify-content: space-between; margin-bottom: 0.6rem; }
 .hint { color: var(--muted); margin: 0.4rem 0; }
 .error { color: var(--danger); margin: 0.3rem 0 0; }

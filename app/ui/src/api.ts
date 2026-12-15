@@ -46,6 +46,8 @@ export interface ProjectView {
   warnings: [string, MediaCheck][];
   /** Recordings that are not opened: id, why, and the place the project names. */
   not_linked: [string, NotLinked, string][];
+  /** Linked recordings that are not there now: id, and where they were expected. */
+  missing: [string, string][];
   /** The project had a password and no longer does; nothing is saved until the person says it may be. */
   protection_removed: boolean;
   ffmpeg: string | null;
@@ -218,6 +220,8 @@ export interface ExportOptions {
   clean: boolean;
   /** Captions: show who is speaking. */
   speaker_names: boolean;
+  /** REFI-QDA project: put the recordings in the file. */
+  pack_recordings: boolean;
 }
 
 // ---- De-identification (T6) ----
@@ -349,7 +353,8 @@ export const api = {
   cleanUp: () => invoke<number>('project_clean_up'),
   importMedia: (paths: string[], fields: ImportFields, copy: boolean) => invoke<void>('media_import', { paths, fields, copy }),
   updateMedia: (id: string, fields: ImportFields) => invoke<ProjectView>('media_update', { id, fields }),
-  removeMedia: (id: string) => invoke<ProjectView>('media_remove', { id }),
+  /** `withTranscript`: the person was asked, and the recording's transcript is deleted too. */
+  removeMedia: (id: string, withTranscript: boolean) => invoke<ProjectView>('media_remove', { id, withTranscript }),
   agreeMedia: (sources: string[]) => invoke<ProjectView>('media_agree', { sources }),
   relinkMedia: (id: string, path: string) => invoke<ProjectView>('media_relink', { id, path }),
   acceptUnprotected: () => invoke<ProjectView>('project_accept_unprotected'),

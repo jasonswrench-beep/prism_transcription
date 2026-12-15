@@ -158,6 +158,10 @@ impl Queue {
         self.items.retain(|i| matches!(i.state, ItemState::Done | ItemState::Failed));
     }
 
+    pub fn has_finished(&self) -> bool {
+        self.items.iter().any(|i| matches!(i.state, ItemState::Done | ItemState::Failed | ItemState::Cancelled))
+    }
+
     /// Remove the finished, failed and cancelled entries.
     pub fn clear_finished(&mut self) {
         self.items.retain(|i| matches!(i.state, ItemState::Waiting | ItemState::Running | ItemState::Held));

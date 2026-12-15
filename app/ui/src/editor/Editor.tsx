@@ -849,7 +849,7 @@ export function Editor(props: { file: MediaFile; transcript: Transcript; onClose
             {checkedUntil !== null ? `Checked up to ${hms(checkedUntil)} (${checkedTurns} of ${turns.length} turns). ` : ''}
             Click a word to play from it; Ctrl+click selects it. Enter splits a turn; {keyLabel('speaker_1')} to {keyLabel('speaker_9')} give it to a speaker.{' '}
             {meta.provenance.pack === 'heavy-1' ? 'Word times come from Whisper and are approximate. ' : ''}
-            {cleanView ? 'The clean view hides fillers without deleting them; switch to Verbatim to edit.' : ''}
+            {cleanView ? 'The clean view hides fillers without deleting them; press Clean view again to see every word and edit.' : ''}
           </p>
           {turns.map((t, i) => (
             <TurnRow

@@ -48,6 +48,8 @@ struct ProjectView {
     warnings: Vec<(String, MediaCheck)>,
     /// Recordings that are not opened: (id, why, the place the project names).
     not_linked: Vec<(String, NotLinked, String)>,
+    /// Linked recordings that are not there now: id, and where they were expected.
+    missing: Vec<(String, String)>,
     /// The project had a password and no longer does; nothing is saved until the person says it may be.
     protection_removed: bool,
     ffmpeg: Option<String>,
@@ -58,7 +60,16 @@ struct ProjectView {
 }
 
 fn view(dir: &std::path::Path, check: bool) -> Res<ProjectView> {
-    let p = Project::open(dir).map_err(err)?;
+    let mut p = Project::open(dir).map_err(err)?;
+    // A failure whose cause is gone (the recording is back, FFmpeg was installed) goes too.
+    let ffmpeg = Settings::load().ffmpeg().is_some();
+    if p.settle(ffmpeg) {
+        Project::update(dir, |q| {
+            q.settle(ffmpeg);
+            Ok(())
+        })
+        .map_err(err)?;
+    }
     let warnings = if check { p.check_media().into_iter().filter(|(_, c)| !matches!(c, MediaCheck::Unchanged | MediaCheck::NotLinked { .. })).collect() } else { Vec::new() };
     Ok(ProjectView {
         dir: p.dir.display().to_string(),
@@ -66,6 +77,7 @@ fn view(dir: &std::path::Path, check: bool) -> Res<ProjectView> {
         files: p.file.files.clone(),
         warnings,
         not_linked: p.not_linked(),
+        missing: p.missing(),
         protection_removed: p.protection_removed(),
         ffmpeg: Settings::load().ffmpeg().map(|f| f.display().to_string()),
         protected: p.is_protected(),
@@ -90,9 +102,11 @@ fn project_new(state: State<AppState>, dir: String, name: String) -> Res<Project
 fn project_open(state: State<AppState>, path: String) -> Res<ProjectView> {
     let p = Project::open(PathBuf::from(&path).as_path()).map_err(err)?;
     *state.project.lock().unwrap() = Some(p.dir.clone());
-    // A queue still marked running was stopped by a crash or by closing the app: it waits for Resume (T8).
-    if !state.runner.load(Ordering::SeqCst) && p.file.queue.state == QueueState::Running {
+    // A queue still marked running was stopped by a crash or by closing the app: it waits for Resume (T8). What
+    // finished or failed the last time is on the recordings' own cards, so it leaves the queue.
+    if !state.runner.load(Ordering::SeqCst) && (p.file.queue.state == QueueState::Running || p.file.queue.has_finished()) {
         Project::update(&p.dir, |q| {
+            q.file.queue.clear_finished();
             q.file.queue.recover();
             q.file.queue.rev += 1;
             Ok(())
@@ -156,14 +170,15 @@ fn media_update(state: State<AppState>, id: String, fields: ImportFields) -> Res
     view(&dir, false)
 }
 
-/// Take a recording with no transcript out of the project (a failed import). The recording itself is not touched.
+/// Take a recording out of the project. One with a transcript needs `with_transcript`: the person was asked, and the
+/// transcript is deleted. The recording itself is not touched.
 #[tauri::command]
-fn media_remove(state: State<AppState>, id: String) -> Res<ProjectView> {
+fn media_remove(state: State<AppState>, id: String, with_transcript: bool) -> Res<ProjectView> {
     let dir = current(&state)?;
     if state.busy.lock().unwrap().as_ref().is_some_and(|(running, _)| *running == id) {
         return Err("This recording is being transcribed; cancel that first.".into());
     }
-    Project::remove_media(&dir, &id).map_err(err)?;
+    Project::remove_media(&dir, &id, with_transcript).map_err(err)?;
     view(&dir, false)
 }
 
@@ -494,7 +509,7 @@ fn clean_masks(turns: Vec<Turn>) -> Vec<Vec<bool>> {
 
 #[tauri::command]
 fn transcript_save(state: State<AppState>, transcript: Transcript) -> Res<()> {
-    engine::save_transcript(&current(&state)?, transcript).map_err(err)
+    engine::save_edited(&current(&state)?, transcript).map_err(err)
 }
 
 #[tauri::command]

@@ -10,6 +10,7 @@
 //!   prism-transcribe-cli export <project> <id>[,<id>...] <out.docx|.txt|.srt|.vtt|.csv|.xlsx|.prismtx|.qdpx>
 //!                        [--timestamps turn|none|<seconds>] [--line-numbers] [--clean] [--speaker-names] (captions)
 //!                        [--deidentified]   (refused unless no name from the key file's list is left)
+//!                        [--pack-recordings]   (.qdpx: put the recordings in the file)
 //!                        Several ids (or "all") go into one table, .prismtx or .qdpx.
 //!   prism-transcribe-cli links <project> [agree]   recordings the project names that are not used until agreed to
 //!   prism-transcribe-cli check <project>   the final check (T6): names from the list left in each file
@@ -45,7 +46,7 @@ fn parse() -> Args {
     let mut it = std::env::args().skip(1).peekable();
     while let Some(x) = it.next() {
         if let Some(k) = x.strip_prefix("--") {
-            if matches!(k, "copy" | "line-numbers" | "clean" | "quick" | "deidentified" | "speaker-names") {
+            if matches!(k, "copy" | "line-numbers" | "clean" | "quick" | "deidentified" | "speaker-names" | "pack-recordings") {
                 a.flags.push(k.into());
             } else {
                 a.opts.insert(k.into(), it.next().unwrap_or_else(|| usage()));
@@ -106,7 +107,7 @@ fn export_opts(a: &Args) -> ExportOptions {
         Some("none") => Timestamps::None,
         Some(n) => Timestamps::Every { seconds: n.parse().unwrap_or_else(|_| usage()) },
     };
-    ExportOptions { timestamps, line_numbers: a.flags.iter().any(|f| f == "line-numbers"), clean: a.flags.iter().any(|f| f == "clean"), speaker_names: a.flags.iter().any(|f| f == "speaker-names") }
+    ExportOptions { timestamps, pack_recordings: a.flags.iter().any(|f| f == "pack-recordings"), line_numbers: a.flags.iter().any(|f| f == "line-numbers"), clean: a.flags.iter().any(|f| f == "clean"), speaker_names: a.flags.iter().any(|f| f == "speaker-names") }
 }
 
 fn main() {

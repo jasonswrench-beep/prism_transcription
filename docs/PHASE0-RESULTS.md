@@ -81,7 +81,9 @@ All on the same recognized words, so only the labelling differs. Share of words 
 of up to 1.5 s (stepping 0.75 s), cluster by average linkage on cosine distance (threshold 0.6, or the user's count),
 treat clusters smaller than 1 % of windows as noise and fold them in, refine against the cluster centres, and where
 the label changes inside a stretch of speech, put the change at the quietest moment. Average linkage is computed with
-the nearest-neighbour chain and checked against the textbook algorithm in the tests.
+the nearest-neighbour chain and checked against the textbook algorithm in the tests. (Since December 2026 the threshold
+is 0.7 and, with no count given, a group of fewer than 4 windows is folded in: short clean recordings came out with
+more speakers than they have at 0.6.)
 
 Why the published WeSpeaker file failed and the fixed one works: WeSpeaker models expect each utterance's feature mean
 removed; sherpa-onnx 2.0.1 does not remove it for them (it does for 3D-Speaker's models). Given mean-removed features,

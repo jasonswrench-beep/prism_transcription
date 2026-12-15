@@ -610,7 +610,7 @@ function LogTab(props: { onNotice: (s: string) => void }) {
   if (!log) return null;
   return (
     <div className="deid-tab">
-      <p className="hint">Every change, newest first. The log is in the key file and never exported.</p>
+      <p className="hint">Every replacement made here, and [bracketed] text or a replacement from the list typed over words in the editor, newest first. Other corrections made by hand are not listed. The log is in the key file and never exported.</p>
       {log.length === 0 ? (
         <p>No changes yet.</p>
       ) : (

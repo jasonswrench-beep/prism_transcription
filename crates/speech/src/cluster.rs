@@ -13,6 +13,14 @@ pub enum Cut {
     Distance(f32),
 }
 
+/// The cosine distance the tree is cut at when the user gives no speaker count. 0.6 split one voice into several (a
+/// 2-minute recording of three people came out as seven); 0.75 joined two of the four people in the test recording.
+pub const SPEAKER_DISTANCE: f32 = 0.7;
+
+/// With no speaker count given, a group of fewer windows than this (about three seconds of speech) is not taken for
+/// another person, unless every group is that small.
+const LEAST_WINDOWS: usize = 4;
+
 fn normalise(v: &[f32]) -> Vec<f32> {
     let n = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-12);
     v.iter().map(|x| x / n).collect()
@@ -135,7 +143,8 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 /// remaining clusters are refined by moving every window to its nearest cluster centre (three rounds).
 ///
 /// With [`Cut::Clusters`]`(k)` the tree is cut further down until it holds `k` clusters that are not noise, so a
-/// requested speaker count is never used up by outliers.
+/// requested speaker count is never used up by outliers. With [`Cut::Distance`] nobody said how many people there are,
+/// so a group must also hold [`LEAST_WINDOWS`] windows to count as one.
 pub fn cluster_speakers(embeddings: &[Vec<f32>], cut: Cut) -> Vec<u32> {
     let n = embeddings.len();
     if n < 2 {
@@ -160,7 +169,13 @@ pub fn cluster_speakers(embeddings: &[Vec<f32>], cut: Cut) -> Vec<u32> {
             labels = agglomerative(&e, Cut::Clusters(m));
         }
     }
-    let keep = big(&labels);
+    let mut keep = big(&labels);
+    if let Cut::Distance(_) = cut {
+        let enough: Vec<u32> = keep.iter().copied().filter(|l| labels.iter().filter(|x| *x == l).count() >= LEAST_WINDOWS).collect();
+        if !enough.is_empty() {
+            keep = enough;
+        }
+    }
     if keep.is_empty() {
         return vec![0; n];
     }
@@ -216,6 +231,24 @@ mod tests {
         assert!((0..20).step_by(2).all(|i| l[i] == l[0]));
         assert!((1..20).step_by(2).all(|i| l[i] == l[1]));
         assert_ne!(l[0], l[1]);
+    }
+
+    #[test]
+    fn a_few_stray_windows_are_not_another_person() {
+        // Two people, and three windows alike among themselves but like neither (a laugh, a half word).
+        let mut e: Vec<Vec<f32>> = Vec::new();
+        for i in 0..10 {
+            e.push(vec![1.0, 0.02 * i as f32, 0.0]);
+            e.push(vec![0.0, 1.0, 0.02 * i as f32]);
+        }
+        e.extend([vec![0.2, 0.0, 1.0], vec![0.2, 0.01, 1.0], vec![0.21, 0.0, 1.0]]);
+        let l = cluster_speakers(&e, Cut::Distance(SPEAKER_DISTANCE));
+        assert_eq!(l.iter().max(), Some(&1), "two people: {l:?}");
+        // Asked for three, the same windows are the third.
+        assert_eq!(cluster_speakers(&e, Cut::Clusters(3)).iter().max(), Some(&2));
+        // A very short recording: the small groups are all there is.
+        let short = [vec![1.0, 0.0, 0.0], vec![1.0, 0.01, 0.0], vec![0.0, 1.0, 0.0], vec![0.0, 1.0, 0.01]];
+        assert_eq!(cluster_speakers(&short, Cut::Distance(SPEAKER_DISTANCE)), [0, 0, 1, 1]);
     }
 
     fn v(x: f32, y: f32) -> Vec<f32> {

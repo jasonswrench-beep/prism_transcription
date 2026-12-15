@@ -131,7 +131,7 @@ fn main() {
     let asr = Parakeet::new(&a.models, a.threads).unwrap_or_else(|e| die(e));
     let diar: Box<dyn SpeakerLabeler> = match a.labeller.as_str() {
         "pyannote" => Box::new(PyannoteLabeller::new(&a.models, a.threads, a.threshold.unwrap_or(0.5), a.seg_model.as_deref(), a.emb_model.as_deref()).unwrap_or_else(|e| die(e))),
-        "pause" => Box::new(PauseLabeller::new(&a.models, a.threads, a.threshold.unwrap_or(0.6), a.window, a.emb_model.as_deref()).unwrap_or_else(|e| die(e))),
+        "pause" => Box::new(PauseLabeller::new(&a.models, a.threads, a.threshold.unwrap_or(prism_transcribe_speech::cluster::SPEAKER_DISTANCE), a.window, a.emb_model.as_deref()).unwrap_or_else(|e| die(e))),
         _ => usage(),
     };
     r.seconds_load_models = t.elapsed().as_secs_f64();

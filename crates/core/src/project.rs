@@ -23,6 +23,9 @@ pub const PROJECT_FILE: &str = "project.prismtranscribe";
 pub const PROJECT_FORMAT: &str = "Prism Transcribe project";
 pub const PROJECT_SCHEMA_VERSION: u32 = 1;
 
+/// How the message for a recording that is gone starts, so a failure that says it can be told once the file is back.
+pub const MISSING: &str = "the recording is not at";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectError {
     #[error("{0}")]
@@ -43,6 +46,8 @@ pub enum ProjectError {
     Exists(String),
     #[error("{0} has a transcript, so it stays in the project")]
     HasTranscript(String),
+    #[error("{MISSING} {place}: it was moved, renamed or deleted, or its drive is not connected. Put {label} back there, or use Choose file to say where it is now")]
+    MediaMissing { label: String, place: String },
     #[error("this project is password protected; unlock it with its password first")]
     Locked,
     #[error("the project file is damaged: \"{0}\" is not a recording's id")]
@@ -127,6 +132,12 @@ fn place(source: &str) -> Place {
         return Place::Elsewhere;
     }
     Place::Inside
+}
+
+/// A place as a person reads it, without Windows' `\\?\` prefix.
+fn plain(p: &Path) -> String {
+    let s = p.display().to_string();
+    s.strip_prefix(r"\\?\").map(String::from).unwrap_or(s)
 }
 
 /// The text a link to `original` (canonically `canonical`) is stored as. A mapped drive keeps its letter: Windows
@@ -455,6 +466,48 @@ impl Project {
         }
     }
 
+    /// [`Project::media_path`], and the file is there to be read.
+    pub fn recording(&self, m: &MediaFile) -> Result<PathBuf> {
+        let p = self.media_path(m)?;
+        if p.is_file() {
+            return Ok(p);
+        }
+        Err(ProjectError::MediaMissing { label: m.fields.label.clone(), place: plain(&p) })
+    }
+
+    /// The recordings that are linked but not there now: (id, where they were expected).
+    pub fn missing(&self) -> Vec<(String, String)> {
+        self.file.files.iter().filter_map(|m| self.link_state(m).ok().filter(|p| !p.is_file()).map(|p| (m.id.clone(), plain(&p)))).collect()
+    }
+
+    /// Let go of failures whose cause is gone: a recording that is back where it was expected, or one that needed
+    /// FFmpeg when FFmpeg is here now (`ffmpeg`). The file can be transcribed again, and its failed place in the queue
+    /// goes. True when anything changed.
+    ///
+    /// Up to 1.0.1 a missing recording failed with the FFmpeg message, so that message on a kind of file that never
+    /// needs FFmpeg is the same failure.
+    pub fn settle(&mut self, ffmpeg: bool) -> bool {
+        let cured = |error: &str, source: &str| {
+            let native = Path::new(source).extension().and_then(|e| e.to_str()).is_some_and(|e| ["wav", "mp3", "m4a", "aac", "flac", "ogg"].contains(&e.to_ascii_lowercase().as_str()));
+            error.starts_with(MISSING) || (error.starts_with("this file needs FFmpeg") && (ffmpeg || native))
+        };
+        let there: Vec<(String, String)> = self.file.files.iter().filter(|m| self.link_state(m).is_ok_and(|p| p.is_file())).map(|m| (m.id.clone(), m.source.clone())).collect();
+        let mut changed = false;
+        for (id, source) in there {
+            if let Some(m) = self.file.files.iter_mut().find(|m| m.id == id && m.status == MediaStatus::Failed && m.duration > 0.0 && m.error.as_deref().is_some_and(|e| cured(e, &source))) {
+                (m.status, m.error) = (MediaStatus::Imported, None);
+                changed = true;
+            }
+            let before = self.file.queue.items.len();
+            self.file.queue.items.retain(|i| !(i.id == id && i.state == crate::queue::ItemState::Failed && i.error.as_deref().is_some_and(|e| cured(e, &source))));
+            if self.file.queue.items.len() != before {
+                self.file.queue.rev += 1;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// The recordings that are not opened, and why: (id, why, the place the project names).
     pub fn not_linked(&self) -> Vec<(String, NotLinked, String)> {
         self.file.files.iter().filter_map(|m| self.link_state(m).err().map(|why| (m.id.clone(), why, m.source.clone()))).collect()
@@ -473,8 +526,17 @@ impl Project {
     pub fn relink(dir: &Path, id: &str, chosen: &Path) -> Result<()> {
         let source = link_text(chosen, &std::fs::canonicalize(chosen)?)?;
         Project::update(dir, |p| {
-            p.media_mut(id)?.source = source.clone();
-            p.media_mut(id)?.copied = false;
+            let m = p.media_mut(id)?;
+            m.source = source.clone();
+            m.copied = false;
+            // Whatever went wrong went wrong with the file it had before.
+            if m.status == MediaStatus::Failed && m.duration > 0.0 {
+                (m.status, m.error) = (MediaStatus::Imported, None);
+            }
+            if p.file.queue.items.iter().any(|i| i.id == id && i.state == crate::queue::ItemState::Failed) {
+                p.file.queue.remove(id);
+                p.file.queue.rev += 1;
+            }
             local::agree_link(&p.file.id, &source);
             Ok(())
         })
@@ -697,14 +759,21 @@ impl Project {
         Ok(r)
     }
 
-    /// Take a recording that has no transcript out of the project (a failed import, or one imported by mistake):
-    /// its entry, its place in the queue, and its temporary and cached files. The recording itself is never touched,
-    /// and a copy in `media/` stays where it is. Refused when it has a transcript, so no work is lost this way.
-    pub fn remove_media(dir: &Path, id: &str) -> Result<()> {
+    /// Take a recording out of the project: its entry, its place in the queue, and its temporary and cached files. The
+    /// recording itself is never touched, and a copy in `media/` stays where it is. One with a transcript is refused
+    /// unless `with_transcript` says the person agreed to its being deleted too, so no work is lost unasked.
+    pub fn remove_media(dir: &Path, id: &str, with_transcript: bool) -> Result<()> {
         Project::update(dir, |p| {
             p.media(id)?;
             if p.transcript_path(id).exists() || p.locked_path(id).exists() {
-                return Err(ProjectError::HasTranscript(p.media(id)?.fields.label.clone()));
+                if !with_transcript {
+                    return Err(ProjectError::HasTranscript(p.media(id)?.fields.label.clone()));
+                }
+                if is_link(&p.dir.join("transcripts")) {
+                    return Err(ProjectError::LinkedFolder("transcripts".into()));
+                }
+                remove_if_there(&p.transcript_path(id))?;
+                remove_if_there(&p.locked_path(id))?;
             }
             p.file.files.retain(|m| m.id != id);
             p.file.queue.remove(id);
@@ -881,13 +950,57 @@ mod tests {
         t.media = b.clone();
         p.save_transcript(&t).unwrap();
 
-        Project::remove_media(tmp.path(), &a).unwrap();
+        Project::remove_media(tmp.path(), &a, false).unwrap();
         let p = Project::open(tmp.path()).unwrap();
         assert!(p.media(&a).is_err() && p.file.queue.items.is_empty());
         assert!(!p.temp_dir().join(format!("{a}.16k.wav")).exists() && !p.cache_dir().join(format!("{a}.peaks")).exists());
         assert!(p.cache_dir().join(format!("{b}.peaks")).exists(), "another file's cache is left alone");
         assert!(rec.exists(), "the recording itself is never touched");
-        assert!(matches!(Project::remove_media(tmp.path(), &b), Err(ProjectError::HasTranscript(_))));
+        assert!(matches!(Project::remove_media(tmp.path(), &b, false), Err(ProjectError::HasTranscript(_))));
         assert!(Project::open(tmp.path()).unwrap().media(&b).is_ok());
+        // Once the person agrees, its transcript goes with it, and the recording still stays.
+        Project::remove_media(tmp.path(), &b, true).unwrap();
+        let p = Project::open(tmp.path()).unwrap();
+        assert!(p.file.files.is_empty() && !p.transcript_path(&b).exists() && rec.exists());
+    }
+
+    #[test]
+    fn a_failure_goes_when_its_cause_does() {
+        use crate::queue::ItemState;
+        let tmp = tempfile::tempdir().unwrap();
+        let rec = tmp.path().join("a.wav");
+        std::fs::write(&rec, b"RIFF").unwrap();
+        let dir = tmp.path().join("proj");
+        let mut p = Project::create(&dir, "x").unwrap();
+        let id = p.add_media(&rec, ImportFields { label: "INT-01".into(), ..Default::default() }, false).unwrap();
+        let away = tmp.path().join("moved.wav");
+        std::fs::rename(&rec, &away).unwrap();
+        let said = p.recording(p.media(&id).unwrap()).unwrap_err().to_string();
+        assert!(said.contains("a.wav") && said.contains("INT-01") && !said.contains("FFmpeg") && !said.contains(r"\\?\"), "{said}");
+        assert_eq!(p.missing().len(), 1);
+
+        // As 1.0.1 left it: failed on the card with the FFmpeg message, and in the queue.
+        let fail = |p: &mut Project, why: &str| {
+            let m = p.media_mut(&id).unwrap();
+            (m.status, m.error, m.duration) = (MediaStatus::Failed, Some(why.into()), 60.0);
+            p.file.queue.add(std::slice::from_ref(&id));
+            p.file.queue.items[0].state = ItemState::Failed;
+            p.file.queue.items[0].error = Some(why.into());
+        };
+        fail(&mut p, "this file needs FFmpeg, a free program");
+        assert!(!p.settle(false), "it is still missing");
+        std::fs::rename(&away, &rec).unwrap();
+        assert!(p.settle(false));
+        assert!(p.media(&id).unwrap().error.is_none() && p.media(&id).unwrap().status == MediaStatus::Imported && p.file.queue.items.is_empty());
+        fail(&mut p, &said);
+        assert!(p.settle(false) && p.file.queue.items.is_empty());
+        // A failure with another cause stays until it is tried again.
+        fail(&mut p, "the audio in this file could not be read: the file may be damaged");
+        assert!(!p.settle(true));
+        // Pointing it at another file answers it.
+        p.save().unwrap();
+        Project::relink(&dir, &id, &rec).unwrap();
+        let p = Project::open(&dir).unwrap();
+        assert!(p.media(&id).unwrap().error.is_none() && p.file.queue.items.is_empty());
     }
 }

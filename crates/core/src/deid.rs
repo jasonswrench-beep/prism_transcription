@@ -142,7 +142,8 @@ pub fn parse_roster(text: &str, existing: &[NameEntry]) -> Vec<NameEntry> {
             (it.next().unwrap_or_default(), it.flat_map(|c| split_rest(&c)).collect())
         } else if let Some(sep) = ["=>", "->", "\u{2192}", "="].iter().find(|s| line.contains(**s)) {
             let mut it = line.splitn(2, *sep);
-            (it.next().unwrap_or("").trim().to_string(), split_rest(it.next().unwrap_or("")))
+            // "Harbor Lane = [Company] = organisation": the same mark again comes before the kind.
+            (it.next().unwrap_or("").trim().to_string(), split_rest(&it.next().unwrap_or("").replace(*sep, ",")))
         } else if line.contains(',') || line.contains(';') {
             let parts: Vec<String> = line.split([',', ';']).map(|c| c.trim().to_string()).collect();
             let is_name = |s: &String| !looks_like_replacement(s) && kind_from(s).is_none();
@@ -452,6 +453,12 @@ struct Patterns {
 
 const BORN_STOPS: &[&str] = &["and", "but", "so", "when", "then", "because", "where", "which", "with", "to", "or"];
 
+/// Words before "at" that say where, not whose address it is.
+const BEFORE_AT: &[&str] = &[
+    "look", "looked", "looking", "is", "are", "was", "were", "be", "me", "us", "him", "her", "them", "you", "it", "that", "this", "one", "up", "out", "and", "or", "work", "works", "worked",
+    "working", "find", "found", "read", "site", "website", "page", "online", "available", "there", "here", "not", "just", "back", "over", "start", "started", "arrive", "stay", "join", "joined",
+];
+
 const NUMBER_WORDS: &str = "zero|oh|one|two|three|four|five|six|seven|eight|nine";
 const MONTHS: &str = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
 const TLDS: &str = "com|org|net|edu|gov|io|info|me|ca|au|nz|ie|uk|us|de|fr";
@@ -466,6 +473,8 @@ impl Patterns {
             (Email, r(r"(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b".into())),
             // Said aloud: "maria dot lopez at example dot com".
             (Email, r(format!(r"(?i)\b[a-z0-9_-]+(?: (?:dot|underscore) [a-z0-9_-]+)* at [a-z0-9-]+(?: dot [a-z0-9-]+)* dot (?:{TLDS})\b"))),
+            // Said aloud and half written: "switfield at example.com".
+            (Email, r(format!(r"(?i)\b[a-z0-9_-]+(?:(?:\.| (?:dot|underscore) )[a-z0-9_-]+)* at [a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:{TLDS})\b"))),
             (WebAddress, r(r"(?i)\b(?:https?://|www\.)[^\s]+".into())),
             (WebAddress, r(format!(r"(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:{TLDS})\b(?:/[^\s]*)?"))),
             (WebAddress, r(format!(r"(?i)\b(?:www dot )?[a-z0-9-]+(?: dot [a-z0-9-]+)* dot (?:{TLDS})\b"))),
@@ -561,6 +570,10 @@ pub fn find_patterns(text: &str) -> Vec<(usize, usize, PatternKind)> {
             if *kind == PatternKind::Phone && m.as_str().chars().next().is_some_and(|c| c.is_ascii_digit() || c == '+' || c == '(') && !plausible_phone(m.as_str()) {
                 continue;
             }
+            // "Look at example.com" is a web address after a plain word, not somebody's mailbox.
+            if *kind == PatternKind::Email && m.as_str().split_once(" at ").is_some_and(|(who, _)| BEFORE_AT.contains(&who.to_lowercase().as_str())) {
+                continue;
+            }
             if *kind == PatternKind::WebAddress && text[..m.start()].ends_with('@') {
                 continue;
             }
@@ -635,6 +648,48 @@ pub fn apply_flag(t: &mut Transcript, f: &Flag, replacement: &str, by: &str) -> 
     })
 }
 
+/// The log entries for replacements somebody typed in the editor: where words of `old` gave way to words that hold a
+/// [bracketed] replacement or one from the name list ("switfield@example.com" to "[email]"). `notation` is the project's
+/// own notation, which is not a replacement: "[laughter]" over a misheard word hides nobody. Other edits are corrections
+/// to the words and are not logged.
+pub fn log_hand_edits(old: &Transcript, new: &Transcript, m: &MediaFile, names: &[NameEntry], notation: &[String], by: &str) -> Vec<LogEntry> {
+    let plain: HashSet<String> = notation.iter().map(|n| crate::edit::notation_kind(n)).chain(["timestamp", "inaudible", "unclear", "crosstalk", "laughter", "pause"].map(String::from)).filter(|k| k != "redacted").collect();
+    let bare = |s: &str| s.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    let replacements: HashSet<String> = names.iter().map(|n| bare(&n.replacement)).filter(|r| !r.is_empty()).collect();
+    let hides = |w: &str| (crate::edit::is_notation(w) && !plain.contains(&crate::edit::notation_kind(w))) || replacements.contains(&bare(w.trim_end_matches("'s").trim_end_matches("\u{2019}s")));
+    let a: Vec<&crate::model::Word> = old.turns.iter().flat_map(|t| &t.words).collect();
+    let b: Vec<&crate::model::Word> = new.turns.iter().flat_map(|t| &t.words).collect();
+    let when = now();
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i].text == b[j].text {
+            (i, j) = (i + 1, j + 1);
+            continue;
+        }
+        // The nearest place the two run together again (three words alike, or both at their end).
+        let again = |x: usize, y: usize| (0..3).all(|k| a.get(i + x + k).map(|w| &w.text) == b.get(j + y + k).map(|w| &w.text));
+        let Some((x, y)) = (1..200usize).find_map(|n| (0..=n).map(|x| (x, n - x)).find(|&(x, y)| i + x <= a.len() && j + y <= b.len() && again(x, y))) else { break };
+        let text = |ws: &[&crate::model::Word]| ws.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        let (gone, put) = (&a[i..i + x], &b[j..j + y]);
+        if !gone.is_empty() && put.iter().any(|w| hides(&w.text)) && !gone.iter().any(|w| hides(&w.text)) {
+            out.push(LogEntry {
+                when: when.clone(),
+                file: m.id.clone(),
+                label: m.fields.label.clone(),
+                place: hms(gone[0].start),
+                at: Some(gone[0].start),
+                original: text(gone),
+                replacement: text(put),
+                reason: "typed in the editor".into(),
+                by: by.to_string(),
+            });
+        }
+        (i, j) = (i + x, j + y);
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // The suggestions pass
 // ---------------------------------------------------------------------------------------------------------
@@ -646,6 +701,14 @@ const NOT_NAMES: &[&str] = &[
     "september", "october", "november", "december", "english", "british", "american", "canadian", "australian", "french", "spanish", "german", "italian",
     "chinese", "japanese", "indian", "irish", "scottish", "welsh", "european", "african", "asian", "tv", "uk", "us", "usa", "eu", "covid", "internet",
 ];
+
+/// A weekday or a month in the plural ("Tuesdays", "in the Januarys since"), which [`NOT_NAMES`] holds in the singular.
+fn plural_day_or_month(lower: &str) -> bool {
+    lower.strip_suffix('s').is_some_and(|one| {
+        ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "april", "june", "july", "august", "september", "october", "november", "december"]
+            .contains(&one)
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -709,7 +772,7 @@ pub fn suggestions(files: &[(&MediaFile, &Transcript)], names: &[NameEntry], wor
                 }
                 let b = bare_word(&w.text);
                 let lower = b.to_lowercase();
-                if b.chars().count() < 2 || !b.chars().next().is_some_and(|c| c.is_uppercase()) || b.chars().any(|c| c.is_ascii_digit()) || skip.contains(&lower) {
+                if b.chars().count() < 2 || !b.chars().next().is_some_and(|c| c.is_uppercase()) || b.chars().any(|c| c.is_ascii_digit()) || skip.contains(&lower) || plural_day_or_month(&lower) {
                     continue;
                 }
                 let sentence_start = i == 0 || turn.words[i - 1].text.ends_with(['.', '?', '!', ':']) || crate::edit::is_notation(&turn.words[i - 1].text);
@@ -1053,6 +1116,44 @@ mod tests {
         assert!(flags(&t, &m, &HashSet::new()).is_empty());
         let t2 = transcript(&[("S2", "Call me on 07700 900123 tonight.")]);
         assert!(flags(&t2, &m, &["07700 900123".to_string()].into()).is_empty(), "skipped before");
+    }
+
+    #[test]
+    fn a_roster_line_with_the_same_mark_before_the_kind() {
+        let n = parse_roster("Harbor Lane = [Company] = organisation\nMaria Lopez -> P07 -> person\nTom Reed = P08", &[]);
+        assert_eq!((n[0].replacement.as_str(), n[0].kind), ("[Company]", NameKind::Organisation));
+        assert_eq!((n[1].replacement.as_str(), n[1].kind), ("P07", NameKind::Person));
+        assert_eq!((n[2].real.as_str(), n[2].replacement.as_str()), ("Tom Reed", "P08"));
+    }
+
+    #[test]
+    fn an_email_address_half_said_and_half_written() {
+        let found = |s: &str| find_patterns(s).into_iter().map(|(a, b, k)| (s[a..b].to_string(), k)).collect::<Vec<_>>();
+        assert_eq!(found("write to switfield at example.com, please"), [("switfield at example.com".to_string(), PatternKind::Email)]);
+        assert_eq!(found("It's tom.reed at mail.example.org"), [("tom.reed at mail.example.org".to_string(), PatternKind::Email)]);
+        assert_eq!(found("have a look at example.com"), [("example.com".to_string(), PatternKind::WebAddress)]);
+    }
+
+    #[test]
+    fn days_and_months_are_not_names_in_the_plural_either() {
+        let m = media("F001", "INT-01");
+        let t = transcript(&[("S1", "We meet on Tuesdays and Fridays in the Octobers with Priya")]);
+        let s = suggestions(&[(&m, &t)], &[], &[], &|w| w == "we");
+        assert_eq!(s.iter().map(|x| x.word.as_str()).collect::<Vec<_>>(), ["Priya"]);
+    }
+
+    #[test]
+    fn replacements_typed_in_the_editor_are_logged_and_corrections_are_not() {
+        let m = media("F001", "INT-01");
+        let old = transcript(&[("S1", "Write to switfield at example.com and ask for Maria there"), ("S2", "She works at the libary on Mondays um every week")]);
+        let new = transcript(&[("S1", "Write to [email] and ask for P07 there"), ("S2", "She works at the library on Mondays [laughter] every week")]);
+        let names = [entry("Ana", "P07")];
+        let notation = crate::project::default_notation();
+        let log = log_hand_edits(&old, &new, &m, &names, &notation, "jo");
+        let got: Vec<(&str, &str)> = log.iter().map(|l| (l.original.as_str(), l.replacement.as_str())).collect();
+        assert_eq!(got, [("switfield at example.com", "[email]"), ("Maria", "P07")]);
+        assert!(log.iter().all(|l| l.by == "jo" && l.at.is_some()));
+        assert!(log_hand_edits(&new, &new, &m, &names, &notation, "jo").is_empty());
     }
 
     #[test]

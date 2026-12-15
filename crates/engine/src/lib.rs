@@ -401,7 +401,7 @@ pub fn transcribe(dir: &Path, id: &str, settings: &Settings, progress: &mut dyn 
     }
     let model_dir = settings.model_dir();
     let m0 = project.media(id)?.clone();
-    let src = project.media_path(&m0)?;
+    let src = project.recording(&m0)?;
     let pack = choose_pack(&m0.fields);
     let status = pack_status(settings, pack);
     if !status.installed {
@@ -414,7 +414,7 @@ pub fn transcribe(dir: &Path, id: &str, settings: &Settings, progress: &mut dyn 
     let started = std::time::Instant::now();
     let m = Project::update(dir, |p| {
         let m = p.media_mut(id)?;
-        m.status = MediaStatus::Transcribing;
+        (m.status, m.error) = (MediaStatus::Transcribing, None);
         Ok(m.clone())
     })?;
     let temp = project.temp_dir();
@@ -429,13 +429,14 @@ pub fn transcribe(dir: &Path, id: &str, settings: &Settings, progress: &mut dyn 
             // (a longer chunk spills a second or two into a second window, whose words Whisper can drop).
             opts.regap_seconds = f64::INFINITY;
             opts.chunk_seconds = 25.0;
+            opts.loose_times = true;
         }
         let key = |extra: &str| format!("{}|{}|{:?}|{:?}|{}|{}|{extra}", m.sha256, pack.id, opts.expected_speakers, opts.language, opts.chunk_seconds, opts.regap_seconds);
         let mut t = if m.fields.tracks == TrackMode::Mixed {
             let wav16 = TempAudio(wav16_path(&project, id));
             media::to_16k_wav(&src, &wav16.0, settings.ffmpeg().as_deref(), &mut |_| true)?;
             let audio = wav::read_wav(&wav16.0)?;
-            let labeller = PauseLabeller::new(&model_dir, threads, 0.6, 1.5, None)?;
+            let labeller = PauseLabeller::new(&model_dir, threads, prism_transcribe_speech::cluster::SPEAKER_DISTANCE, 1.5, None)?;
             let out = job::run(&audio.samples, &vad, asr.as_ref(), &labeller, &opts, &checkpoint(format!("{id}.job.json")), &key("mixed"), progress)?;
             to_transcript(id, out.turns, None)
         } else {
@@ -534,7 +535,7 @@ pub fn find_speakers_again(dir: &Path, id: &str, turns: &[Turn], expected: Optio
     models::verify(&LIGHT_PACK, &model_dir, false).map_err(|e| EngineError::ModelsMissing(e.to_string()))?;
     let p = Project::open(dir)?;
     let m = p.media(id)?.clone();
-    let src = p.media_path(&m)?;
+    let src = p.recording(&m)?;
     let audio = {
         // Its own copy: the recording may be in the queue at the same time.
         let wav16 = TempAudio(p.temp_dir().join(format!("{id}.speakers.16k.wav")));
@@ -544,11 +545,14 @@ pub fn find_speakers_again(dir: &Path, id: &str, turns: &[Turn], expected: Optio
     let threads = settings.threads();
     let vad = SileroVad::new(&model_dir, 0.2, 20.0)?;
     let speech = prism_transcribe_speech::VoiceDetector::detect(&vad, &audio.samples)?;
-    let labeller = PauseLabeller::new(&model_dir, threads, 0.6, 1.5, None)?;
+    let labeller = PauseLabeller::new(&model_dir, threads, prism_transcribe_speech::cluster::SPEAKER_DISTANCE, 1.5, None)?;
     let spans = prism_transcribe_speech::SpeakerLabeler::label_speech(&labeller, &audio.samples, &speech, expected)?;
     let mut words: Vec<prism_transcribe_speech::Word> = turns.iter().flat_map(|t| &t.words).map(|w| prism_transcribe_speech::Word { text: w.text.clone(), start: w.start, end: w.end, confidence: w.confidence }).collect();
     words.sort_by(|a, b| a.start.total_cmp(&b.start));
-    let labels = pipeline::speakers_for_words(&words, &spans);
+    let mut labels = pipeline::speakers_for_words(&words, &spans);
+    if p.load_transcript(id)?.is_some_and(|t| t.provenance.pack == HEAVY_PACK.id) {
+        pipeline::changes_at_sentence_ends(&words, &mut labels);
+    }
     let t = to_transcript(id, pipeline::turns(words, &labels), None);
     Ok((t.speakers, t.turns))
 }
@@ -633,14 +637,21 @@ pub fn export_files(p: &Project, ids: &[String], format: ExportFormat, out: &Pat
             let m = p.media(id)?;
             let t = p.load_transcript(id)?.ok_or_else(|| EngineError::NoTranscript(m.fields.label.clone()))?;
             // A recording that is not linked is packaged without its place, and not opened.
-            loaded.push((m, t, p.media_path(m).ok()));
+            let path = if opts.pack_recordings && format == ExportFormat::Qdpx { Some(p.recording(m)?) } else { p.media_path(m).ok() };
+            loaded.push((m, t, path));
         }
-        let docs: Vec<Doc> = loaded.iter().map(|(m, t, path)| Doc { media: m, transcript: t, path: path.clone() }).collect();
-        let bytes = match format {
-            ExportFormat::Prismtx => package::to_prismtx(&docs, deidentified, env!("CARGO_PKG_VERSION"))?,
-            _ => package::to_qdpx(&p.file.name, &docs, deidentified, env!("CARGO_PKG_VERSION"))?,
-        };
-        std::fs::write(out, bytes)?;
+        let docs: Vec<Doc> = loaded.iter().map(|(m, t, path)| Doc { media: m, transcript: t, path: path.clone(), pack: opts.pack_recordings }).collect();
+        if format == ExportFormat::Prismtx {
+            std::fs::write(out, package::to_prismtx(&docs, deidentified, env!("CARGO_PKG_VERSION"))?)?;
+            return Ok(());
+        }
+        // Written beside its place and moved there whole: packed recordings can be large, and the disk can fill.
+        let mut part = out.as_os_str().to_owned();
+        part.push(".part");
+        let part = TempAudio(part.into());
+        let file = package::write_qdpx(std::io::BufWriter::new(std::fs::File::create(&part.0)?), &p.file.name, &docs, deidentified, env!("CARGO_PKG_VERSION"))?;
+        file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        std::fs::rename(&part.0, out)?;
         return Ok(());
     }
     if format.takes_many() {
@@ -691,7 +702,7 @@ fn peaks_path(p: &Project, id: &str) -> PathBuf {
 /// the recording again.
 pub fn peaks(dir: &Path, id: &str, settings: &Settings) -> Result<Vec<i8>> {
     let p = Project::open(dir)?;
-    let src = p.media_path(p.media(id)?);
+    let src = p.recording(p.media(id)?);
     let cached = peaks_path(&p, id);
     if let Ok(b) = std::fs::read(&cached) {
         return Ok(b.into_iter().map(|x| x as i8).collect());
@@ -713,7 +724,7 @@ pub fn peaks_per_second() -> u32 {
 pub fn playback_file(dir: &Path, id: &str, settings: &Settings) -> Result<(PathBuf, bool)> {
     let p = Project::open(dir)?;
     let m = p.media(id)?;
-    let original = p.media_path(m)?;
+    let original = p.recording(m)?;
     if media::playable(&original) {
         return Ok((original, false));
     }
@@ -735,6 +746,23 @@ pub fn save_transcript(dir: &Path, mut t: Transcript) -> Result<()> {
     Ok(())
 }
 
+/// Save a transcript a person changed in the editor. When the project has a key file, words they replaced by hand with a
+/// [bracketed] text or a replacement from the name list go in its log too, so the log says everything that was hidden.
+/// The transcript is saved whatever happens to the log: without the key file at hand there is simply no entry.
+pub fn save_edited(dir: &Path, t: Transcript) -> Result<()> {
+    let log = deid::key_open(dir).ok().and_then(|(p, path, k)| {
+        let old = p.load_transcript(&t.media).ok().flatten()?;
+        let entries = prism_transcribe_core::deid::log_hand_edits(&old, &t, p.media(&t.media).ok()?, &k.names, &p.file.notation, &prism_transcribe_core::deid::current_user());
+        (!entries.is_empty()).then_some((p, path, k, entries))
+    });
+    save_transcript(dir, t)?;
+    if let Some((p, path, mut k, entries)) = log {
+        k.log.extend(entries);
+        k.save(&path, &p).map_err(|e| EngineError::Key(format!("the transcript is saved, but your replacement could not be added to the key file's log: {e}")))?;
+    }
+    Ok(())
+}
+
 /// Find and replace in every transcript of the project (T4), keeping word times. Returns (media id, count) for
 /// each transcript that changed.
 pub fn replace_in_project(dir: &Path, find: &str, replace: &str, opts: &prism_transcribe_core::edit::FindOptions) -> Result<Vec<(String, usize)>> {
@@ -744,7 +772,7 @@ pub fn replace_in_project(dir: &Path, find: &str, replace: &str, opts: &prism_tr
         if let Some(mut t) = p.load_transcript(&m.id)? {
             let n = prism_transcribe_core::edit::replace_all(&mut t, find, replace, opts);
             if n > 0 {
-                save_transcript(dir, t)?;
+                save_edited(dir, t)?;
                 out.push((m.id.clone(), n));
             }
         }

@@ -29,6 +29,9 @@ pub struct ExportOptions {
     /// Captions only: show who is speaking.
     #[serde(default)]
     pub speaker_names: bool,
+    /// REFI-QDA project only: put the recordings in the file.
+    #[serde(default)]
+    pub pack_recordings: bool,
 }
 
 /// The header line: "INT-07 · 2026-03-04" (the date is the recording's, when the user gave one).

@@ -47,6 +47,14 @@ function SpeakerRow(props: {
     const clean = complete(list);
     if (JSON.stringify(clean) !== JSON.stringify(s.attributes ?? {})) props.onChange({ ...s, attributes: clean });
   };
+  // Whatever is in the boxes when the panel closes is saved, also when a box never lost the focus (text put in by
+  // dictation or another program).
+  const closing = useRef(() => {});
+  closing.current = () => {
+    const next = { ...s, name: name.trim() || null, attributes: complete(attrs) };
+    if (next.name !== (s.name ?? null) || JSON.stringify(next.attributes) !== JSON.stringify(s.attributes ?? {})) props.onChange(next);
+  };
+  useEffect(() => () => closing.current(), []);
   const used = props.stats?.turns ?? 0;
   const colour = ((props.n - 1) % 8) + 1;
   return (

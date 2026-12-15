@@ -82,6 +82,7 @@ export function App() {
   // After a PrismQDA or REFI-QDA export: open PrismQDA, or Prism Hub to install it (T7).
   const [handoff, setHandoff] = useState<SuiteApps | null>(null);
   const [details, setDetails] = useState<MediaFile | null>(null);
+  const [removing, setRemoving] = useState<MediaFile | null>(null);
   const [deid, setDeid] = useState(false);
   const [privacy, setPrivacy] = useState(false);
   const [help, setHelp] = useState(false);
@@ -104,6 +105,8 @@ export function App() {
   const refresh = useCallback(async () => {
     try {
       setProject(await api.projectView());
+      // A failure whose cause is gone leaves the queue as well.
+      takeQueue(await api.queue());
     } catch {
       /* no project open yet */
     }
@@ -162,7 +165,7 @@ export function App() {
   // Look at the speech models and FFmpeg again whenever the window comes back into focus. The start-up check alone
   // could stick: a folder that could not be read for a moment at start-up showed "not installed" until a restart.
   useEffect(() => {
-    const recheck = oneAtATime(() => Promise.all([api.modelsStatus().then(setModels), api.ffmpegFound().then(setFfmpegFound)]));
+    const recheck = oneAtATime(() => Promise.all([api.modelsStatus().then(setModels), api.ffmpegFound().then(setFfmpegFound), refresh()]));
     let off: (() => void) | undefined;
     let gone = false;
     import('@tauri-apps/api/window')
@@ -188,6 +191,7 @@ export function App() {
     try {
       const p = await api.projectOpen(dir);
       setProject(p);
+      setSummary(null);
       setSelected(null);
       setDeid(false);
       if (p.warnings.length) {
@@ -211,6 +215,7 @@ export function App() {
     try {
       const p = await api.relinkMedia(f.id, path);
       setProject(p);
+      takeQueue(await api.queue());
       const changed = p.warnings.some(([id, c]) => id === f.id && c.state === 'changed');
       setNotice(changed ? `${f.label} is linked, but this file is not the same as the one that was imported. Check that it is the right recording.` : `${f.label} is linked to ${path}.`);
     } catch (e) {
@@ -238,7 +243,23 @@ export function App() {
     api.queue().then(setQueue).catch(() => {});
   }, [project?.dir, project?.locked]);
   const queued = (id: string) => queue.items.some((i) => i.id === id && (i.state === 'waiting' || i.state === 'running' || i.state === 'held'));
-  const notQueued = project?.files.filter((f) => f.status !== 'transcribed' && f.status !== 'failed' && !queued(f.id)) ?? [];
+  const missing = (id: string) => project?.missing.find(([m]) => m === id)?.[1] ?? null;
+  // A transcription that failed can be tried again; a recording that is not there, or not linked, cannot be read.
+  const notQueued =
+    project?.files.filter(
+      (f) => f.status !== 'transcribed' && !(f.status === 'failed' && !(f.duration > 0)) && !queued(f.id) && missing(f.id) === null && !project.not_linked.some(([id]) => id === f.id),
+    ) ?? [];
+
+  const remove = async (f: MediaFile, withTranscript: boolean) => {
+    try {
+      setProject(await api.removeMedia(f.id, withTranscript));
+      takeQueue(await api.queue());
+      if (selected === f.id) setSelected(null);
+      setNotice(`${f.label} was taken out of the project${withTranscript ? ', and its transcript was deleted' : ''}. The recording itself was not touched${f.copied ? ', and its copy is still in the project\'s media folder' : ''}.`);
+    } catch (e) {
+      setNotice(message(e));
+    }
+  };
 
   const current = project?.files.find((f) => f.id === selected) ?? null;
 
@@ -383,16 +404,9 @@ export function App() {
                     onEdit={() => openEditor(f)}
                     onDetails={() => setDetails(f)}
                     notLinked={project.not_linked.find(([id]) => id === f.id)?.[1] ?? null}
+                    missing={missing(f.id)}
                     onChooseFile={() => chooseFile(f)}
-                    onRemove={async () => {
-                      try {
-                        setProject(await api.removeMedia(f.id));
-                        if (selected === f.id) setSelected(null);
-                        setNotice(`${f.label} was taken out of the project. The recording itself was not touched${f.copied ? ', and its copy is still in the project\'s media folder' : ''}.`);
-                      } catch (e) {
-                        setNotice(message(e));
-                      }
-                    }}
+                    onRemove={() => (f.status === 'transcribed' ? setRemoving(f) : remove(f, false))}
                   />
                 ))}
               </ul>
@@ -405,7 +419,7 @@ export function App() {
             ) : !transcript ? (
               <p className="hint">{current.status === 'failed' ? current.duration > 0 ? sentence(`This recording could not be transcribed: ${current.error ?? 'the reason is not known'}`) : `${sentence(`This recording could not be imported: ${current.error ?? 'the reason is not known'}`)} Remove takes it out of the project.` : 'Not transcribed yet.'}</p>
             ) : (
-              <TranscriptView transcript={transcript} />
+              <TranscriptView transcript={transcript} expected={current.expected_speakers ?? null} />
             )}
           </section>
         </main>
@@ -480,6 +494,31 @@ export function App() {
           if (kind === 'prismtx' || kind === 'qdpx') api.suiteApps().then(setHandoff);
         }}
       />
+      <ModalOverlay isOpen={removing !== null} onOpenChange={(o) => !o && setRemoving(null)} isDismissable>
+        <Modal>
+          <Dialog role="alertdialog">
+            <Heading slot="title">Remove {removing?.label} and its transcript?</Heading>
+            <p>
+              The transcript of {removing?.label}, with your corrections and its snapshots, is deleted from this project. This cannot be undone. Export it first if you may want it later.
+            </p>
+            <p>The recording itself is not touched.</p>
+            <div className="row end">
+              <Button autoFocus onPress={() => setRemoving(null)}>
+                Keep it
+              </Button>
+              <Button
+                onPress={() => {
+                  const f = removing;
+                  setRemoving(null);
+                  if (f) remove(f, true);
+                }}
+              >
+                Remove and delete the transcript
+              </Button>
+            </div>
+          </Dialog>
+        </Modal>
+      </ModalOverlay>
       <HelpDialog isOpen={help} onClose={() => setHelp(false)} />
       {project && (
         <PrivacyDialog
@@ -568,6 +607,8 @@ function SharedProjectWarnings(props: { project: ProjectView; onProject: (p: Pro
 function FileRow(props: {
   file: MediaFile;
   notLinked: NotLinked | null;
+  /** Where the recording was expected, when it is not there. */
+  missing: string | null;
   onChooseFile: () => void;
   selected: boolean;
   job: { progress: Progress | null } | null;
@@ -625,7 +666,7 @@ function FileRow(props: {
             </Button>
           )}
           {!importFailed && (
-            <Button className={done ? undefined : 'primary'} isDisabled={props.queued || !props.modelsReady || props.notLinked !== null} onPress={props.onTranscribe} aria-label={`${transcribeWords}: ${f.label}`}>
+            <Button className={done ? undefined : 'primary'} isDisabled={props.queued || !props.modelsReady || props.notLinked !== null || props.missing !== null} onPress={props.onTranscribe} aria-label={`${transcribeWords}: ${f.label}`}>
               {transcribeWords}
             </Button>
           )}
@@ -637,14 +678,14 @@ function FileRow(props: {
           <Button isDisabled={props.busy} onPress={props.onDetails} aria-label={`Details of ${f.label}`}>
             Details…
           </Button>
-          {props.notLinked && (
+          {(props.notLinked || props.missing) && (
             <Button onPress={props.onChooseFile} aria-label={`Choose the file of ${f.label}…`}>
               Choose file…
             </Button>
           )}
-          {!done && !props.queued && (
-            <Button className="quiet" onPress={props.onRemove} aria-label={`Remove ${f.label} from the project`}>
-              Remove
+          {!props.queued && (
+            <Button className="quiet" onPress={props.onRemove} aria-label={`Remove ${f.label} from the project${done ? '…' : ''}`}>
+              {done ? 'Remove…' : 'Remove'}
             </Button>
           )}
         </div>
@@ -654,13 +695,20 @@ function FileRow(props: {
           Not linked: {props.notLinked === 'network' ? "the project names a place that is not on one of this computer's drives, which is never opened." : 'nobody here has agreed to use this recording yet.'}
         </p>
       )}
-      {f.error && <p className="error">{sentence(importFailed ? `It could not be imported: ${f.error}` : f.error)}</p>}
+      {props.missing && (
+        <p className="error">
+          The recording is not where it was: <span className="path">{props.missing}</span>. Put it back there, or use Choose file to say where it is now.
+        </p>
+      )}
+      {f.error && !props.missing && <p className="error">{sentence(importFailed ? `It could not be imported: ${f.error}` : f.error)}</p>}
     </li>
   );
 }
 
-function TranscriptView({ transcript: t }: { transcript: Transcript }) {
+function TranscriptView({ transcript: t, expected }: { transcript: Transcript; expected: number | null }) {
   const names = useMemo(() => new Map(t.speakers.map((s) => [s.id, s.name?.trim() || s.label])), [t]);
+  // Several speakers who hardly speak, when nobody said how many to expect, are most often one voice split up.
+  const brief = expected ? 0 : t.speakers.filter((s) => t.turns.filter((x) => x.speaker === s.id).reduce((n, x) => n + x.end - x.start, 0) < 10).length;
   const low = t.turns.reduce((n, turn) => n + turn.words.filter((w) => w.confidence < LOW_CONFIDENCE).length, 0);
   return (
     <>
@@ -668,6 +716,11 @@ function TranscriptView({ transcript: t }: { transcript: Transcript }) {
         {t.turns.length} turns, {t.speakers.length} speaker{t.speakers.length === 1 ? '' : 's'}. Edit opens it beside the recording, to correct it.
         {low > 0 && ` ${low} word${low === 1 ? '' : 's'} the recognizer was unsure of ${low === 1 ? 'is' : 'are'} tinted.`}
       </p>
+      {t.speakers.length > 2 && brief > 1 && (
+        <p className="hint">
+          {brief} of the speakers say less than 10 seconds each, so one person may have been split into several. If you know how many people speak, use Edit, Speakers, Find the speakers again.
+        </p>
+      )}
       <div className="turns" role="document" aria-label="Transcript">
         {t.turns.map((turn, i) => (
           <p key={i} className={`turn speaker-${(t.speakers.findIndex((s) => s.id === turn.speaker) % 8) + 1}`}>
