@@ -236,6 +236,15 @@ pub fn to_prismtx(docs: &[Doc], deidentified: bool, app_version: &str) -> std::i
 // .qdpx (REFI-QDA 1.0)
 // ---------------------------------------------------------------------------------------------------------
 
+/// A case's name: the speaker, and the recording when its label says something the speaker's name does not (never "P10 (P10)").
+fn case_name(speaker: &str, recording: &str) -> String {
+    if recording.trim().is_empty() || speaker.trim().eq_ignore_ascii_case(recording.trim()) {
+        speaker.to_string()
+    } else {
+        format!("{speaker} ({recording})")
+    }
+}
+
 fn x(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -357,7 +366,7 @@ pub fn write_qdpx<W: Write + Seek>(out: W, project_name: &str, docs: &[Doc], dei
         // gives that participant's case the whole source, which is how one-to-one interviews are usually coded.
         let participants: Vec<&str> = t.speakers.iter().filter(|s| !matches!(s.role, crate::model::Role::Interviewer | crate::model::Role::Moderator)).map(|s| s.id.as_str()).filter(|id| t.turns.iter().any(|x| x.speaker == *id)).collect();
         for s in t.speakers.iter().filter(|s| t.turns.iter().any(|x| x.speaker == s.id)) {
-            let mut c = format!(r#"<Case guid="{}" name="{}">"#, guid(), x(&format!("{} ({})", s.display_name(), d.media.fields.label)));
+            let mut c = format!(r#"<Case guid="{}" name="{}">"#, guid(), x(&case_name(s.display_name(), &d.media.fields.label)));
             let mut values = vec![("role".to_string(), crate::formats::role_word(s.role).to_string())];
             values.extend(s.attributes.iter().map(|(k, v)| (k.clone(), v.clone())));
             for (k, v) in values {
@@ -507,6 +516,7 @@ mod tests {
         assert!(qde.contains(r#"timeStamp="2500" position="#), "{qde}");
         assert!(qde.contains("<TextValue>North &amp; co</TextValue>"));
         assert_eq!(qde.matches("<Case ").count(), 2);
+        assert_eq!((case_name("P10", "P10"), case_name("Ana", "P10")), ("P10".to_string(), "Ana (P10)".to_string()));
         assert_eq!(qde.matches("<SourceRef ").count(), 1, "the one participant's case holds the whole source");
         assert_eq!(qde.matches("<SelectionRef ").count(), 2);
         // The plain text, and sync point positions in characters (code points), end exclusive.
