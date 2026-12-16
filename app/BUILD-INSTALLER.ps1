@@ -30,7 +30,7 @@
 # -Updates makes the setup something the program's Check for updates button accepts (docs\UPDATES.md): after the code
 # signature, it is signed with the update key (TAURI_SIGNING_PRIVATE_KEY_PATH names the key tools\make-update-key.ps1
 # made, TAURI_SIGNING_PRIVATE_KEY_PASSWORD its password), and target\release-assets\latest.json is written, with
-# -NotesFile's text as the notes. It stops if PUBKEY in app\src-tauri\src\updates.rs is empty or is not that key's public
+# docs\release-notes\<version>.txt as the notes (-NotesFile names another file). It stops if PUBKEY in app\src-tauri\src\updates.rs is empty or is not that key's public
 # half: such a program would refuse every update.
 
 param([switch]$Sign, [string]$Whisper, [switch]$Updates, [string]$NotesFile = '')
@@ -210,7 +210,12 @@ if ($Updates) {
     if ($LASTEXITCODE) { throw 'the update signature could not be made' }
     $sigFile = Join-Path $assets "$upload.sig"
     if (-not (Test-Path $sigFile)) { throw 'the update signature file was not written' }
-    $notes = if ($NotesFile) { (Get-Content $NotesFile -Raw).Trim() } else { "See the release notes for version $version." }
+    # Without -NotesFile, this version's notes in the tagged commit are used, so the button shows what was released.
+    if (-not $NotesFile) {
+        $kept = Join-Path $root "docs\release-notes\$version.txt"
+        if (Test-Path $kept) { $NotesFile = $kept }
+    }
+    $notes = if ($NotesFile) { (Get-Content $NotesFile -Raw -Encoding UTF8).Trim() } else { "See the release notes for version $version." }
     $manifest = [ordered]@{
         version   = $version
         notes     = $notes

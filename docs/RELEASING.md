@@ -28,7 +28,7 @@ their setup files, were deleted, so 1.0.0 is the only download. Their tags are k
 commit can still be found; the sizes and SHA-256 above identify the setups people downloaded. The `update-feed`
 release is unchanged and offers 1.0.0.
 
-**Still to do:** the Prism Hub entry (step 6) and the PrismQDA item (step 7).
+The Prism Hub entry (step 6) is done: the Hub offers Prism Transcribe. **Still to do:** the PrismQDA item (step 7).
 
 ## In this repository
 
@@ -102,7 +102,7 @@ release is unchanged and offers 1.0.0.
    `app\src-tauri\src\updates.rs`; commit that). Back up the key folder and the password. **Done 2026-11-18:** minisign
    key `4DB2DDFC6F5A6279`, its public half in `updates.rs`; the private key is in `PrismTranscribe-update-key` in
    the maintainer's profile folder, outside the repository. Programs built from this commit on accept only updates it signed.
-9. **Each release:** build with `-Updates -NotesFile <notes.txt>` as well, publish the release, then upload
+9. **Each release:** write `docs/release-notes/<version>.txt`, build with `-Updates` as well, publish the release, then upload
    `target\release-assets\latest.json` to the `update-feed` release (a pre-release made once, titled "Update feed: not a
    download"). The steps are in [UPDATES.md](UPDATES.md). 0.1.0-alpha.1 has no key built in, so its Check for updates
    says it is not set up; people move from it to the next version through Prism Hub or by installing the new setup.

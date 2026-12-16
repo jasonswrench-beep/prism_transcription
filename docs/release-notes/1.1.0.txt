@@ -1,0 +1,32 @@
+Prism Transcribe 1.1.0 fixes what turned up while the program was used for a whole qualitative study.
+
+Three things to check in your own work
+
+- Spoken email addresses. One written half in words ("jsmith at example.com") was flagged only from "example.com", so "jsmith at" could stay in the transcript. If you de-identified transcripts with an earlier version, run the Personal details pass again.
+- Rosters with a kind. A pasted line such as "Harbor Lane = [Company] = organisation" gave the replacement "[Company] =". Look at your name list, and at any transcripts where such a name was replaced.
+- The de-identification log did not list replacements typed by hand in the editor. From now on it does: [bracketed] text, or a replacement from your list, typed over words. Earlier ones are not added.
+
+Recordings
+
+- A recording that was moved or renamed says where it was expected, and Choose file says where it is now. Its error goes once it is found.
+- Any recording can be removed from a project. If it has a transcript, the program asks first, because the transcript is deleted. The recording itself is not touched.
+
+Transcribing
+
+- With no number of speakers given, one person is split into several far less often. A hint appears when several speakers hardly speak.
+- With the heavy pack, turns start and end with the sentence, stray dashes are gone and missing sentence marks are put in. Transcribe a recording again to get this; that replaces its transcript.
+
+Export
+
+- A REFI-QDA project can hold the recordings, so PrismQDA finds them at once. This is on unless the export is de-identified, because a voice can identify a person.
+- A case is named once when the recording is named after its speaker.
+
+Also
+
+- Clean view shows when it is on.
+- Weekdays and months, singular and plural, are no longer suggested as names.
+- Names in the Speakers panel are kept however they were entered.
+
+Your projects open as before.
+
+Keep your original recordings, and check transcripts against them before relying on them.

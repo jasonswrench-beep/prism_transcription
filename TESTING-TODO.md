@@ -3,6 +3,16 @@
 Things the build sessions could not check themselves. Newest phase first. When one is done, delete it and note the
 result in the matching results file.
 
+## 1.1.0: the fixes the qualitative book asked for (2026-12-15)
+
+- [ ] **Update from 1.0.1 with the button.** Settings, Check for updates: are the notes readable in the window, does it
+  install, and does the program come back as 1.1.0 with your projects as they were?
+- [ ] **A moved recording.** Move a recording, open its project, use Choose file, and transcribe it.
+- [ ] **No number of speakers given**, on a real interview and a real focus group: is the number found right?
+- [ ] **The heavy pack on a real recording:** do the turns start and end with the sentences?
+- [ ] **A REFI-QDA project with its recordings in it**, imported into PrismQDA: do they play?
+- [ ] **The Mac version of 1.1.0** starts and opens a project (the list for 1.0.1 below still stands).
+
 ## 1.0.1: the Mac version (2026-12-05)
 
 Built, signed and notarized on GitHub's Mac runner; no person has opened it on a Mac yet.

@@ -52,7 +52,8 @@ once and publish a setup built with it.
 
 1. Build with the key, from the tagged commit: set `TAURI_SIGNING_PRIVATE_KEY_PATH` to the `.key` file and
    `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` to its password, then
-   `app\BUILD-INSTALLER.ps1 -Sign -Updates -Whisper <folder> -NotesFile <notes.txt>`. It stops if the key is missing,
+   `app\BUILD-INSTALLER.ps1 -Sign -Updates -Whisper <folder>`. The notes are `docs/release-notes/<version>.txt` unless
+   `-NotesFile` names another file. It stops if the key is missing,
    or if `PUBKEY` is empty or is not the key's public half. It signs the upload copy of the setup in
    `target\release-assets\` with the update key and writes `latest.json` there, pointing at
    `https://github.com/jasonswrench-beep/prism_transcription/releases/download/v<version>/<setup>`.
